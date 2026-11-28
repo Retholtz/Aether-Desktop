@@ -523,21 +523,65 @@ window.aetherUI = {
       });
     }
 
-    // Quick-Bind Mouse4/Mouse5 and Gamepad PTT presets
-    document.querySelectorAll(".ptt-quick-bind-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
+    // Dual-Slot PTT Controller / HOTAS Button Recorder Popup
+    const ctrlBindBtn = document.getElementById("pttControllerBindBtn");
+    const ctrlClearBtn = document.getElementById("pttControllerClearBtn");
+    const ctrlModal = document.getElementById("pttControllerCaptureModal");
+    const ctrlCancelBtn = document.getElementById("pttControllerCaptureCancelBtn");
+    const ctrlStatus = document.getElementById("pttControllerCaptureStatus");
+
+    const closeCtrlModal = () => {
+      if (ctrlModal) ctrlModal.style.display = "none";
+    };
+
+    if (ctrlBindBtn) {
+      ctrlBindBtn.addEventListener("click", async () => {
         this.stopKeybindRecording();
-        this.pttKey = btn.dataset.pttKey || "Mouse4";
-        this.pttKeyDisplay = btn.dataset.pttDisplay || this.pttKey;
-        this.pttVk = parseInt(btn.dataset.pttVk || "0", 10);
-        this.pttModifiers = [];
-        const disp = document.getElementById("pttKeybindDisplay");
-        if (disp) disp.innerText = this.pttKeyDisplay;
-        this.updatePttButtonUI();
-        this.saveSettings(true);
-        this.log(`PTT Keybind set to: ${this.pttKeyDisplay}`);
+        if (ctrlStatus) {
+          ctrlStatus.textContent = "Press any button on your Gamepad or HOTAS stick/throttle to bind it to Push-to-Talk...";
+        }
+        if (ctrlModal) ctrlModal.style.display = "flex";
+        try {
+          const res = await window.pywebview.api.capture_ptt_controller_button(10.0);
+          closeCtrlModal();
+          if (res && res.success && res.binding) {
+            this.pttControllerBinding = res.binding;
+            this.pttControllerDisplay = res.display || res.binding;
+            const cDisp = document.getElementById("pttControllerBindDisplay");
+            if (cDisp) cDisp.innerText = this.pttControllerDisplay;
+            this.saveSettings(true);
+            this.log(`PTT Controller Binding set to: ${this.pttControllerDisplay}`);
+          } else if (res && res.timeout) {
+            this.log("PTT Controller capture timed out (no button pressed).");
+          }
+        } catch (err) {
+          closeCtrlModal();
+          console.error("capture_ptt_controller_button error:", err);
+        }
       });
-    });
+    }
+
+    if (ctrlCancelBtn) {
+      ctrlCancelBtn.addEventListener("click", async () => {
+        closeCtrlModal();
+        try {
+          if (window.pywebview?.api?.cancel_ptt_controller_capture) {
+            await window.pywebview.api.cancel_ptt_controller_capture();
+          }
+        } catch (_) {}
+      });
+    }
+
+    if (ctrlClearBtn) {
+      ctrlClearBtn.addEventListener("click", () => {
+        this.pttControllerBinding = "";
+        this.pttControllerDisplay = "";
+        const cDisp = document.getElementById("pttControllerBindDisplay");
+        if (cDisp) cDisp.innerText = "Not Set";
+        this.saveSettings(true);
+        this.log("PTT Controller Binding cleared.");
+      });
+    }
 
     // Capture Mouse4/Mouse5/Middle clicks while PTT keybind recorder is active
     window.addEventListener("mousedown", (e) => {
@@ -1746,6 +1790,10 @@ window.aetherUI = {
       } else if (cfg.ptt_modifiers !== undefined) {
         this.pttModifiers = cfg.ptt_modifiers;
       }
+      this.pttControllerBinding = audio.ptt_controller_binding || "";
+      this.pttControllerDisplay = audio.ptt_controller_display || (this.pttControllerBinding ? this.pttControllerBinding : "");
+      const ctrlDisp = document.getElementById("pttControllerBindDisplay");
+      if (ctrlDisp) ctrlDisp.innerText = this.pttControllerDisplay || "Not Set";
       this.updateAudioModeUI(activeAudioMode);
       const resolvedKillPhrase = cfg.kill_phrase || audio.safe_phrase || audio.kill_phrase || api.kill_phrase || `${this.agentName} stop`;
       const killInput = document.getElementById("input-kill-phrase");
@@ -2400,6 +2448,8 @@ window.aetherUI = {
         ptt_key_display: this.pttKeyDisplay || this.currentConfig?.audio?.ptt_key_display || "Space",
         ptt_vk: this.pttVk !== undefined ? this.pttVk : (this.currentConfig?.audio?.ptt_vk ?? 32),
         ptt_modifiers: this.pttModifiers || this.currentConfig?.audio?.ptt_modifiers || [],
+        ptt_controller_binding: this.pttControllerBinding !== undefined ? this.pttControllerBinding : (this.currentConfig?.audio?.ptt_controller_binding || ""),
+        ptt_controller_display: this.pttControllerDisplay !== undefined ? this.pttControllerDisplay : (this.currentConfig?.audio?.ptt_controller_display || ""),
         hud_mode: document.getElementById("defaultHudModeSelect")?.value || this.hudMode || this.currentConfig?.ui?.hud_mode || "normal",
         agent_name: agentName,
         wake_phrase: wakePhrase,

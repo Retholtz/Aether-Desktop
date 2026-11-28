@@ -159,24 +159,30 @@ class SessionLifecycleManager:
         """Returns seconds elapsed since current session started."""
         return time.time() - self.session_start_time
 
-    def needs_rotation(self) -> bool:
+    def needs_rotation(
+        self,
+        duration_override: Optional[float] = None,
+        turns_override: Optional[int] = None,
+    ) -> bool:
         """
         Checks whether the session has reached the rotation threshold:
-          - turn_count >= 25 (or configured limit)
-          - duration >= 30 minutes (1800s)
-          - tool execution chars >= 50,000
+          - turn_count >= turns_override (or configured limit)
+          - duration >= duration_override (or configured limit)
+          - tool execution chars >= configured limit
         """
         with self._lock:
             if self.rotation_in_progress:
                 return False
 
-            if self.turn_count >= self.rotation_threshold_turns:
-                logger.info(f"[LIFECYCLE] NEEDS_ROTATION: turn_count ({self.turn_count}) >= threshold ({self.rotation_threshold_turns})")
+            max_turns = int(turns_override) if turns_override is not None else self.rotation_threshold_turns
+            if self.turn_count >= max_turns:
+                logger.info(f"[LIFECYCLE] NEEDS_ROTATION: turn_count ({self.turn_count}) >= threshold ({max_turns})")
                 return True
 
+            max_dur = float(duration_override) if duration_override is not None else self.rotation_threshold_duration
             elapsed = self.get_elapsed_seconds()
-            if elapsed >= self.rotation_threshold_duration:
-                logger.info(f"[LIFECYCLE] NEEDS_ROTATION: elapsed ({elapsed:.0f}s) >= threshold ({self.rotation_threshold_duration:.0f}s)")
+            if elapsed >= max_dur:
+                logger.info(f"[LIFECYCLE] NEEDS_ROTATION: elapsed ({elapsed:.0f}s) >= threshold ({max_dur:.0f}s)")
                 return True
 
             if self.tool_execution_chars >= self.rotation_threshold_tool_chars:

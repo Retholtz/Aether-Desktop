@@ -873,6 +873,15 @@ class GuiBridge:
 
 
 
+            # Restore any attenuated background app volumes before swapping output devices
+            # so switching Speakers <-> Headphones never orphans a ducked game volume in Windows Mixer.
+            try:
+                ducker = getattr(self._engine, "audio_ducker", None) if self._engine else None
+                if ducker is not None and hasattr(ducker, "restore_all"):
+                    ducker.restore_all()
+            except Exception:
+                pass
+
             # Hot-swap active AudioPipeline streams if the assistant is currently running
 
             if self._engine and self._engine.audio and selected_in and selected_out:
@@ -1507,6 +1516,18 @@ class GuiBridge:
                 self._config["ptt_modifiers"] = new_config["ptt_modifiers"]
 
                 self._config.setdefault("audio", {})["ptt_modifiers"] = new_config["ptt_modifiers"]
+
+            if "ptt_controller_binding" in new_config:
+
+                self._config["ptt_controller_binding"] = new_config["ptt_controller_binding"]
+
+                self._config.setdefault("audio", {})["ptt_controller_binding"] = new_config["ptt_controller_binding"]
+
+            if "ptt_controller_display" in new_config:
+
+                self._config["ptt_controller_display"] = new_config["ptt_controller_display"]
+
+                self._config.setdefault("audio", {})["ptt_controller_display"] = new_config["ptt_controller_display"]
 
             if "hud_mode" in new_config:
 
@@ -4488,6 +4509,22 @@ class GuiBridge:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def get_local_game_stt_status(self) -> dict:
+        """Returns install and download progress status for the optional local CPU Game Mode STT engine."""
+        try:
+            from core.local_stt import get_local_stt_download_status
+            return {"success": True, **get_local_stt_download_status()}
+        except Exception as e:
+            return {"success": False, "installed": False, "downloading": False, "stage": "error", "error": str(e)}
+
+    def download_local_game_stt(self) -> dict:
+        """Starts background download of NVIDIA Parakeet TDT 0.6B v2 (int8) into persistent AppData."""
+        try:
+            from core.local_stt import start_local_stt_download
+            return start_local_stt_download()
+        except Exception as e:
+            return {"success": False, "installed": False, "downloading": False, "stage": "error", "error": str(e)}
+
     def get_game_memories(self, game_id: str) -> dict:
         """Returns persisted per-game cross-session memories and toggle state for `game_id`."""
         try:
@@ -4748,6 +4785,14 @@ class GuiBridge:
 
         ))
 
+        ui_caps_map = {}
+        try:
+            from core.game_modules import get_game_ui_capabilities
+            for gid, pdata in sorted_profiles.items():
+                ui_caps_map[gid] = get_game_ui_capabilities(gid, profile=pdata)
+        except Exception:
+            ui_caps_map = {}
+
 
 
         return {
@@ -4757,6 +4802,10 @@ class GuiBridge:
             "profiles": sorted_profiles,
 
             "running_status": status_map,
+
+            "ui_capabilities": ui_caps_map,
+
+            "confirmation_level": self.game_mgr.get_confirmation_level() if hasattr(self.game_mgr, "get_confirmation_level") else "verbose",
 
             "game_mode_enabled": self.game_mgr.game_mode_enabled,
 
@@ -4866,6 +4915,7 @@ class GuiBridge:
         chat_squadron: Any = True,
         chat_player: Any = True,
         chat_translate: Any = True,
+        ship_scan: Any = False,
     ) -> dict:
         """Persists per-game Companion Chit-Chat frequency, behavior toggles, banter topics, and chat-channel filters."""
         return self.game_mgr.set_chitchat_settings(
@@ -4883,6 +4933,7 @@ class GuiBridge:
             chat_squadron=bool(chat_squadron),
             chat_player=bool(chat_player),
             chat_translate=bool(chat_translate),
+            ship_scan=bool(ship_scan),
         )
 
     def get_game_triggers(self, game_id: str) -> dict:
@@ -8678,6 +8729,50 @@ class GuiBridge:
 
 
 
+    def capture_ptt_controller_button(self, timeout_sec: float = 10.0) -> dict:
+        """Waits for the user to press any Gamepad or HOTAS button and returns its binding."""
+        import threading
+        from core.hotkey_manager import capture_controller_button
+        prev = getattr(self, "_controller_capture_cancel", None)
+        if prev is not None:
+            try:
+                prev.set()
+            except Exception:
+                pass
+        cancel_ev = threading.Event()
+        self._controller_capture_cancel = cancel_ev
+        try:
+            return capture_controller_button(timeout_sec=float(timeout_sec or 10.0), cancel_event=cancel_ev)
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def cancel_ptt_controller_capture(self) -> dict:
+        """Cancels an in-progress Controller/HOTAS PTT button capture."""
+        ev = getattr(self, "_controller_capture_cancel", None)
+        if ev is not None:
+            try:
+                ev.set()
+            except Exception:
+                pass
+        return {"success": True}
+
+    def get_game_confirmation_level(self, game_id: str = "") -> dict:
+        """Returns the per-game Action Confirmation level ('silent' | 'succinct' | 'verbose')."""
+        lvl = self.game_mgr.get_confirmation_level(game_id or None) if hasattr(self.game_mgr, "get_confirmation_level") else "verbose"
+        return {"success": True, "game_id": game_id, "level": lvl}
+
+    def set_game_confirmation_level(self, game_id: str = "", level: str = "verbose") -> dict:
+        """Persists the per-game Action Confirmation level ('silent' | 'succinct' | 'verbose')."""
+        if not hasattr(self.game_mgr, "set_confirmation_level"):
+            return {"success": False, "error": "Confirmation level not supported."}
+        res = self.game_mgr.set_confirmation_level(game_id or None, level)
+        if res.get("success"):
+            try:
+                self._on_engine_event("confirmation_level_changed", {"game_id": res.get("game_id", game_id), "level": res["level"]})
+            except Exception:
+                pass
+        return res
+
     def get_audio_ducking_settings(self) -> dict:
 
         """Retrieves current audio ducking settings."""
@@ -8696,13 +8791,15 @@ class GuiBridge:
 
             "enabled": cfg.get("enabled", True),
 
-            "duck_percentage": cfg.get("duck_percentage", 60)
+            "duck_percentage": cfg.get("duck_percentage", 60),
+
+            "duck_on_listening": bool(cfg.get("duck_on_listening", False))
 
         }
 
 
 
-    def update_audio_ducking_settings(self, enabled: bool, duck_percentage: int) -> dict:
+    def update_audio_ducking_settings(self, enabled: bool, duck_percentage: int, duck_on_listening: Optional[bool] = None) -> dict:
 
         """Persists and updates audio ducking parameters in engine settings and runtime service."""
 
@@ -8723,6 +8820,10 @@ class GuiBridge:
         self.engine.settings["audio_ducking"]["enabled"] = bool(enabled)
 
         self.engine.settings["audio_ducking"]["duck_percentage"] = int(duck_percentage)
+
+        if duck_on_listening is not None:
+
+            self.engine.settings["audio_ducking"]["duck_on_listening"] = bool(duck_on_listening)
 
 
 

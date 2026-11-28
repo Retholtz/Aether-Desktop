@@ -1253,65 +1253,20 @@ def register_game_tools(dispatcher, game_manager, engine=None):
     MACRO_STEP_ITEMS_SCHEMA: Dict[str, Any] = {
         "type": "object",
         "properties": {
-            "action": {
-                "type": "string",
-                "enum": ["press", "trigger_bind", "vision_click", "click", "type", "paste", "wait"],
-                "description": "Step action type."
-            },
-            "key": {
-                "type": "string",
-                "description": "Raw keyboard key name for 'press' (e.g. 'w', 's', 'space', 'enter', 'escape', 'tab', 'f1')."
-            },
-            "modifiers": {
-                "type": "array",
-                "items": {"type": "string"},
-                "description": "Optional modifier keys for 'press' (e.g. ['ctrl'], ['shift'])."
-            },
-            "repeat": {
-                "type": "integer",
-                "description": "Number of times to repeat a 'press' or 'trigger_bind' step (default: 1)."
-            },
-            "interval_ms": {
-                "type": "integer",
-                "description": "Delay in milliseconds between repeats (e.g. 150)."
-            },
-            "hold_ms": {
-                "type": "integer",
-                "description": "Hold duration in milliseconds for key/mouse presses (default: 80)."
-            },
-            "phrase": {
-                "type": "string",
-                "description": "Synced keybind phrase for 'trigger_bind' (e.g. 'landing gear', 'ui left')."
-            },
-            "target": {
-                "type": "string",
-                "description": "Visible UI button or label description for 'vision_click'."
-            },
-            "button": {
-                "type": "string",
-                "enum": ["left", "right"],
-                "description": "Mouse button for 'vision_click' or 'click' (default: 'left')."
-            },
-            "x": {
-                "type": "integer",
-                "description": "Optional screen X coordinate for 'click'."
-            },
-            "y": {
-                "type": "integer",
-                "description": "Optional screen Y coordinate for 'click'."
-            },
-            "text": {
-                "type": "string",
-                "description": "Text payload for 'type' or 'paste'."
-            },
-            "delay_ms": {
-                "type": "integer",
-                "description": "Post-step or wait delay in milliseconds."
-            },
-            "abort_if_not_found": {
-                "type": "boolean",
-                "description": "For 'vision_click', abort macro if element is not found (default: true)."
-            },
+            "action": {"type": "string", "enum": ["press", "trigger_bind", "vision_click", "click", "type", "paste", "wait"]},
+            "key": {"type": "string", "description": "Key for 'press' (e.g. w, space, enter, escape)."},
+            "modifiers": {"type": "array", "items": {"type": "string"}, "description": "Optional modifiers (ctrl, shift)."},
+            "repeat": {"type": "integer", "description": "Repeat count (default 1)."},
+            "interval_ms": {"type": "integer", "description": "Ms between repeats."},
+            "hold_ms": {"type": "integer", "description": "Hold ms (default 80)."},
+            "phrase": {"type": "string", "description": "Bind phrase for 'trigger_bind'."},
+            "target": {"type": "string", "description": "UI label for 'vision_click'."},
+            "button": {"type": "string", "enum": ["left", "right"]},
+            "x": {"type": "integer"},
+            "y": {"type": "integer"},
+            "text": {"type": "string", "description": "Text for 'type'/'paste'."},
+            "delay_ms": {"type": "integer", "description": "Delay ms."},
+            "abort_if_not_found": {"type": "boolean"},
         },
         "required": ["action"],
     }

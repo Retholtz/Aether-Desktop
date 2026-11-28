@@ -695,6 +695,13 @@ function renderActiveGameDetail() {
     if (personaArea) personaArea.value = profile.copilot_personality || '';
     if (vibeStatus) vibeStatus.textContent = '';
 
+    // Per-Game Action Confirmations
+    const confLvl = (profile.confirmation_level || 'verbose').toLowerCase();
+    const confRadio = document.querySelector(`input[name="gameConfirmationLevel"][value="${confLvl}"]`) || document.getElementById('radio-game-conf-verbose');
+    if (confRadio) confRadio.checked = true;
+    const confStatus = document.getElementById('confirmation-level-save-status');
+    if (confStatus) confStatus.textContent = '';
+
     // Companion Chit-Chat Controls
     const ccFreq = document.getElementById('select-game-chitchat-freq');
     const ccScreen = document.getElementById('chk-game-chitchat-screen');
@@ -706,6 +713,7 @@ function renderActiveGameDetail() {
     const ccChatLocal = document.getElementById('chk-game-chat-local');
     const ccChatSystem = document.getElementById('chk-game-chat-system');
     const ccChatNpc = document.getElementById('chk-game-chat-npc');
+    const ccShipScan = document.getElementById('chk-game-ship-scan');
     const ccChatSquad = document.getElementById('chk-game-chat-squadron');
     const ccChatPlayer = document.getElementById('chk-game-chat-player');
     const ccChatTranslate = document.getElementById('chk-game-chat-translate');
@@ -720,10 +728,46 @@ function renderActiveGameDetail() {
     if (ccChatLocal) ccChatLocal.checked = Boolean(profile.chitchat_chat_local);
     if (ccChatSystem) ccChatSystem.checked = Boolean(profile.chitchat_chat_system);
     if (ccChatNpc) ccChatNpc.checked = Boolean(profile.chitchat_chat_npc);
+    if (ccShipScan) ccShipScan.checked = Boolean(profile.chitchat_ship_scan);
     if (ccChatSquad) ccChatSquad.checked = profile.chitchat_chat_squadron !== false;
     if (ccChatPlayer) ccChatPlayer.checked = profile.chitchat_chat_player !== false;
     if (ccChatTranslate) ccChatTranslate.checked = profile.chitchat_chat_translate !== false;
     if (ccStatus) ccStatus.textContent = '';
+
+    // Apply per-game module UI capabilities so game-specific controls (e.g. Chat Window / Ship Scan)
+    // never bleed into unrelated games like Crimson Desert, and mount any custom game panel.html.
+    const uiCaps = (currentGamesData?.ui_capabilities || {})[activeGameId] || {};
+    const chatChannels = Array.isArray(uiCaps.chat_window) ? uiCaps.chat_window : [];
+    const targetScanCap = uiCaps.target_scan && typeof uiCaps.target_scan === 'object' ? uiCaps.target_scan : { enabled: false };
+    const chatRow = document.getElementById('game-chat-window-row');
+    if (chatRow) {
+        const showAnyChat = chatChannels.length > 0 || Boolean(targetScanCap.enabled);
+        chatRow.style.display = showAnyChat ? 'flex' : 'none';
+        chatRow.querySelectorAll('[data-chat-channel]').forEach((lbl) => {
+            const ch = lbl.getAttribute('data-chat-channel') || '';
+            lbl.style.display = chatChannels.includes(ch) ? '' : 'none';
+        });
+        const scanLbl = document.getElementById('lbl-game-ship-scan');
+        const scanText = document.getElementById('lbl-game-ship-scan-text');
+        if (scanLbl) {
+            scanLbl.style.display = targetScanCap.enabled ? '' : 'none';
+            if (targetScanCap.tooltip) scanLbl.title = targetScanCap.tooltip;
+        }
+        if (scanText && targetScanCap.enabled) {
+            scanText.textContent = `${targetScanCap.icon || '🎯'} ${targetScanCap.label || 'Target Scan'}`;
+        }
+    }
+    const customPanelSlot = document.getElementById('game-custom-panel-slot');
+    if (customPanelSlot) {
+        const rawHtml = (uiCaps.custom_panel_html || '').trim();
+        if (rawHtml) {
+            customPanelSlot.innerHTML = rawHtml;
+            customPanelSlot.style.display = 'block';
+        } else {
+            customPanelSlot.innerHTML = '';
+            customPanelSlot.style.display = 'none';
+        }
+    }
 
     // Event Triggers (When / If -> Then) Table
     refreshGameTriggersTable(activeGameId);
@@ -2183,6 +2227,7 @@ function initGamesTabEvents() {
         const cLocalEl = document.getElementById('chk-game-chat-local');
         const cSysEl = document.getElementById('chk-game-chat-system');
         const cNpcEl = document.getElementById('chk-game-chat-npc');
+        const cShipScanEl = document.getElementById('chk-game-ship-scan');
         const cSquadEl = document.getElementById('chk-game-chat-squadron');
         const cPlayerEl = document.getElementById('chk-game-chat-player');
         const cTransEl = document.getElementById('chk-game-chat-translate');
@@ -2203,6 +2248,7 @@ function initGamesTabEvents() {
                 cSquadEl ? Boolean(cSquadEl.checked) : true,
                 cPlayerEl ? Boolean(cPlayerEl.checked) : true,
                 cTransEl ? Boolean(cTransEl.checked) : true,
+                Boolean(cShipScanEl && cShipScanEl.checked),
             );
             if (res && res.success) {
                 const prof = currentGamesData?.profiles?.[activeGameId];
@@ -2217,6 +2263,7 @@ function initGamesTabEvents() {
                     prof.chitchat_chat_local = res.chat_local;
                     prof.chitchat_chat_system = res.chat_system;
                     prof.chitchat_chat_npc = res.chat_npc;
+                    prof.chitchat_ship_scan = res.ship_scan;
                     prof.chitchat_chat_squadron = res.chat_squadron;
                     prof.chitchat_chat_player = res.chat_player;
                     prof.chitchat_chat_translate = res.chat_translate;
@@ -2240,9 +2287,46 @@ function initGamesTabEvents() {
     document.getElementById('chk-game-chat-local')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-system')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-npc')?.addEventListener('change', persistChitChat);
+    document.getElementById('chk-game-ship-scan')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-squadron')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-player')?.addEventListener('change', persistChitChat);
     document.getElementById('chk-game-chat-translate')?.addEventListener('change', persistChitChat);
+
+    // Per-Game Action Confirmations Radio Wiring (Silent / Succinct / Verbose)
+    document.querySelectorAll('input[name="gameConfirmationLevel"]').forEach((radio) => {
+        radio.addEventListener('change', async () => {
+            if (!radio.checked || !activeGameId) return;
+            const lvl = radio.value || 'verbose';
+            const stEl = document.getElementById('confirmation-level-save-status');
+            try {
+                const res = await window.pywebview.api.set_game_confirmation_level(activeGameId, lvl);
+                if (res && res.success) {
+                    const prof = currentGamesData?.profiles?.[activeGameId];
+                    if (prof) prof.confirmation_level = res.level;
+                    if (stEl) {
+                        stEl.textContent = 'Saved';
+                        setTimeout(() => { if (stEl && stEl.textContent === 'Saved') stEl.textContent = ''; }, 1800);
+                    }
+                }
+            } catch (err) {
+                console.error("set_game_confirmation_level error:", err);
+            }
+        });
+    });
+
+    // Live UI sync when user switches confirmation level by voice in-game
+    window.addEventListener('aether_confirmation_level_changed', (ev) => {
+        const lvl = (ev?.detail?.level || '').toLowerCase();
+        const gid = ev?.detail?.game_id || activeGameId;
+        if (!lvl) return;
+        if (gid && currentGamesData?.profiles?.[gid]) {
+            currentGamesData.profiles[gid].confirmation_level = lvl;
+        }
+        if (!gid || gid === activeGameId) {
+            const r = document.querySelector(`input[name="gameConfirmationLevel"][value="${lvl}"]`);
+            if (r) r.checked = true;
+        }
+    });
 
     // Modal Add / Edit POI actions & Scan POIs
     document.getElementById('btn-scan-pois')?.addEventListener('click', handleScanGamePois);
@@ -2257,6 +2341,9 @@ function initGamesTabEvents() {
     // Add Game buttons
     document.getElementById('btn-add-game')?.addEventListener('click', openAddGameModal);
     document.getElementById('btn-add-game-empty')?.addEventListener('click', openAddGameModal);
+
+    // Optional Local Game STT Downloader (above Linked Games)
+    wireLocalGameSttDownloader();
 
     // Modal Add Game actions
     document.getElementById('btn-close-add-game-modal')?.addEventListener('click', closeAddGameModal);
@@ -3227,6 +3314,116 @@ function updateTelemetryHUD(data) {
     }
 }
 
+// --- Optional Local Game STT Downloader (NVIDIA Parakeet CPU) ---
+let _localSttPollTimer = null;
+
+function renderLocalGameSttStatus(st) {
+    const btn = document.getElementById('btn-download-local-stt');
+    const badge = document.getElementById('local-stt-status-badge');
+    const progWrap = document.getElementById('local-stt-progress-wrap');
+    const progBar = document.getElementById('local-stt-progress-bar');
+    if (!btn || !badge) return;
+
+    if (st && st.downloading) {
+        btn.disabled = true;
+        btn.style.opacity = '0.75';
+        const pct = Number(st.percent || 0);
+        if (progWrap && progBar) {
+            progWrap.style.display = 'block';
+            progBar.style.width = `${Math.max(2, Math.min(100, pct))}%`;
+        }
+        if (st.stage === 'extracting') {
+            btn.textContent = '⏳ Extracting Model...';
+            badge.textContent = 'Extracting Parakeet CPU (~630 MB)...';
+            badge.style.color = '#60a5fa';
+        } else {
+            btn.textContent = `⬇ Downloading (${pct}%)`;
+            const dlMb = Number(st.downloaded_mb || 0).toFixed(0);
+            const totMb = Number(st.total_mb || 482).toFixed(0);
+            badge.textContent = `Downloading ${dlMb} / ${totMb} MB...`;
+            badge.style.color = '#60a5fa';
+        }
+        return;
+    }
+
+    if (progWrap) progWrap.style.display = 'none';
+    btn.disabled = false;
+    btn.style.opacity = '1';
+
+    if (st && st.installed) {
+        btn.textContent = '✓ Local Game STT';
+        btn.style.background = 'rgba(34, 197, 94, 0.16)';
+        btn.style.border = '1px solid rgba(34, 197, 94, 0.45)';
+        btn.style.color = '#86efac';
+        badge.innerHTML = '<span style="color:#4ade80; font-weight:600;">● Installed</span> <span style="color:#64748b;">(Parakeet CPU)</span>';
+    } else if (st && st.stage === 'error') {
+        btn.textContent = '⬇ Retry Local Game STT';
+        btn.style.background = '';
+        btn.style.border = '';
+        btn.style.color = '';
+        badge.innerHTML = `<span style="color:#f87171;">● Error</span> <span style="color:#94a3b8;">(click to retry)</span>`;
+        badge.title = st.error || 'Download failed';
+    } else {
+        btn.textContent = '⬇ Download Local Game STT';
+        btn.style.background = '';
+        btn.style.border = '';
+        btn.style.color = '';
+        badge.innerHTML = '<span style="color:#f59e0b; font-weight:600;">○ Not Installed</span> <span style="color:#64748b;">(~482 MB)</span>';
+    }
+}
+
+async function refreshLocalGameSttStatus() {
+    try {
+        if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_local_game_stt_status) {
+            return;
+        }
+        const st = await window.pywebview.api.get_local_game_stt_status();
+        renderLocalGameSttStatus(st);
+        if (st && st.downloading) {
+            if (!_localSttPollTimer) {
+                _localSttPollTimer = setInterval(refreshLocalGameSttStatus, 750);
+            }
+        } else if (_localSttPollTimer) {
+            clearInterval(_localSttPollTimer);
+            _localSttPollTimer = null;
+        }
+    } catch (e) {
+        console.debug('refreshLocalGameSttStatus error:', e);
+    }
+}
+
+function wireLocalGameSttDownloader() {
+    const btn = document.getElementById('btn-download-local-stt');
+    if (btn && !btn._localSttWired) {
+        btn._localSttWired = true;
+        btn.addEventListener('click', async () => {
+            try {
+                if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.download_local_game_stt) return;
+                const cur = await window.pywebview.api.get_local_game_stt_status();
+                if (cur && cur.installed && !cur.downloading) {
+                    if (!confirm('Local Game STT (NVIDIA Parakeet CPU) is already installed. Re-download and verify?')) {
+                        return;
+                    }
+                }
+                const res = await window.pywebview.api.download_local_game_stt();
+                renderLocalGameSttStatus(res);
+                if (!_localSttPollTimer) {
+                    _localSttPollTimer = setInterval(refreshLocalGameSttStatus, 750);
+                }
+            } catch (err) {
+                console.error('download_local_game_stt error:', err);
+            }
+        });
+    }
+    // Poll once pywebview API is ready
+    if (window.pywebview && window.pywebview.api) {
+        refreshLocalGameSttStatus();
+    } else {
+        window.addEventListener('pywebviewready', () => refreshLocalGameSttStatus(), { once: true });
+        setTimeout(refreshLocalGameSttStatus, 1200);
+    }
+}
+
 // Global exposure for onclick handlers & external callers
 window.testMacro = testMacro;
 window.deleteMacro = deleteMacro;
@@ -3239,6 +3436,7 @@ window.promptDeleteGame = promptDeleteGame;
 window.startTelemetryPolling = startTelemetryPolling;
 window.updateTelemetryHUD = updateTelemetryHUD;
 window.escapeGameHtml = escapeGameHtml;
+window.refreshLocalGameSttStatus = refreshLocalGameSttStatus;
 
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initGamesTabEvents);

@@ -14,51 +14,379 @@
   "default_callsign": "Commander",
   "special_instructions": "In order for Aether to complete Galaxy Map navigation cleanly, open Options -> General Controls -> Interface Mode and change UI Panel navigation keybinds:\n  W -> Up Arrow\n  S -> Down Arrow\n  A -> Left Arrow\n  D -> Right Arrow\n\n*** This resolves the redundant default keybind conflict between UI Interface Mode and Galaxy Camera Controls. After changing these in-game, click 'Scan / Sync Keybinds' on the Controls & Extensions tab. ***",
   "default_pois": [
-    { "id": "felicity_farseer", "name": "Felicity Farseer", "system": "Deciat", "aliases": ["Farseer", "Farseer Inc"] },
-    { "id": "elvira_martuuk", "name": "Elvira Martuuk", "system": "Khun", "aliases": ["Martuuk", "Long Sight Base"] },
-    { "id": "selene_jean", "name": "Selene Jean", "system": "Kuk", "aliases": ["Prospector's Rest"] },
-    { "id": "tod_mcquinn", "name": "Tod 'The Blaster' McQuinn", "system": "Wolf 397", "aliases": ["Tod McQuinn", "The Blaster", "Trophy Camp"] },
-    { "id": "marco_qwent", "name": "Marco Qwent", "system": "Sirius", "aliases": ["Qwent", "Qwent Research Base"] },
-    { "id": "professor_palin", "name": "Professor Palin", "system": "Arque", "aliases": ["Palin", "Abel Laboratory"] },
-    { "id": "lei_chung", "name": "Lei Chung", "system": "Laksak", "aliases": ["Trader's Rest"] },
-    { "id": "hera_tani", "name": "Hera Tani", "system": "Kuwemaki", "aliases": ["The Jet's Hole"] },
-    { "id": "didi_vatermann", "name": "Didi Vatermann", "system": "Leesti", "aliases": ["Vatermann", "Vatermann LLC"] },
-    { "id": "bill_turner", "name": "Bill Turner", "system": "Alioth", "aliases": ["Turner Metallics"] },
-    { "id": "ram_tah", "name": "Ram Tah", "system": "Meene", "aliases": ["Phoenix Base"] },
-    { "id": "lori_jameson", "name": "Lori Jameson", "system": "Shinrarta Dezhra", "aliases": ["Jameson Base"] },
-    { "id": "chloe_sedesi", "name": "Chloe Sedesi", "system": "Shenve", "aliases": ["Cinder Dock"] },
-    { "id": "the_dweller", "name": "The Dweller", "system": "Wyrd", "aliases": ["Dweller", "Black Hide"] },
-    { "id": "liz_ryder", "name": "Liz Ryder", "system": "Eurybia", "aliases": ["Demolition Unlimited"] },
-    { "id": "zacariah_nemo", "name": "Zacariah Nemo", "system": "Yoru", "aliases": ["Nemo", "Nemo Cyber Party Base"] },
-    { "id": "juri_ishmaak", "name": "Juri Ishmaak", "system": "Giryak", "aliases": ["Pater's Memorial"] },
-    { "id": "broo_tarquin", "name": "Broo Tarquin", "system": "Muang", "aliases": ["Broo's Legacy"] },
-    { "id": "bris_dekker", "name": "Colonel Bris Dekker", "system": "Sol", "aliases": ["Bris Dekker", "Dekker's Yard"] },
-    { "id": "tiana_fortune", "name": "Tiana Fortune", "system": "Achenar", "aliases": ["Fortune's Loss"] },
-    { "id": "the_sarge", "name": "The Sarge", "system": "Beta-3 Tucani", "aliases": ["The Beach"] },
-    { "id": "mel_brandon", "name": "Mel Brandon", "system": "Luchtaine", "aliases": ["The Brig"] },
-    { "id": "marsha_hicks", "name": "Marsha Hicks", "system": "Tir", "aliases": ["The Watchtower"] },
-    { "id": "etienne_dorn", "name": "Etienne Dorn", "system": "Los", "aliases": ["Kraken's Retreat"] },
-    { "id": "petra_olmanova", "name": "Petra Olmanova", "system": "Asura", "aliases": ["Sanctuary"] },
-    { "id": "domino_green", "name": "Domino Green", "system": "Orishis", "aliases": ["The Jackrabbit"] },
-    { "id": "hero_ferrari", "name": "Hero Ferrari", "system": "Siris", "aliases": ["Nevermore Terrace"] },
-    { "id": "jude_navarro", "name": "Jude Navarro", "system": "Aurai", "aliases": ["Marshall's Drift"] },
-    { "id": "kit_fowler", "name": "Kit Fowler", "system": "Capoya", "aliases": ["The Last Call"] },
-    { "id": "oden_geiger", "name": "Oden Geiger", "system": "Candiaei", "aliases": ["Ankh's Promise"] },
-    { "id": "terra_velasquez", "name": "Terra Velasquez", "system": "Shou Xing", "aliases": ["Rascal's Choice"] },
-    { "id": "uma_laszlo", "name": "Uma Laszlo", "system": "Xuane", "aliases": ["Laszlo's Resolve"] },
-    { "id": "wellington_beck", "name": "Wellington Beck", "system": "Jolapa", "aliases": ["Beck Facility"] },
-    { "id": "yarden_bond", "name": "Yarden Bond", "system": "Bayan", "aliases": ["Salamander Bank"] },
-    { "id": "baltanos", "name": "Baltanos", "system": "Deriso", "aliases": ["The Divine Apparatus"] },
-    { "id": "eleanor_bresa", "name": "Eleanor Bresa", "system": "Desy", "aliases": ["Bresa Modifications"] },
-    { "id": "rosa_dayette", "name": "Rosa Dayette", "system": "Kojeara", "aliases": ["Rosa's Shop"] },
-    { "id": "yi_shen", "name": "Yi Shen", "system": "Einheriar", "aliases": ["Eidolon Hold"] },
-    { "id": "jamesons_crash_site", "name": "Jameson's Crash Site", "system": "HIP 12099", "aliases": ["Jameson Crash Site", "Jameson Cobra"] },
-    { "id": "davs_hope", "name": "Dav's Hope", "system": "Hyades Sector DR-V c2-23", "aliases": ["Davs Hope"] },
-    { "id": "bug_killer", "name": "Bug Killer Crashed Anaconda", "system": "HIP 16613", "aliases": ["Bug Killer", "Bugkiller"] },
-    { "id": "jameson_memorial", "name": "Jameson Memorial", "system": "Shinrarta Dezhra", "aliases": ["Founders World"] },
-    { "id": "hutton_orbital", "name": "Hutton Orbital", "system": "Alpha Centauri", "aliases": ["Hutton"] },
-    { "id": "colonia", "name": "Colonia", "system": "Colonia", "aliases": ["Jaques Station"] },
-    { "id": "sagittarius_a", "name": "Sagittarius A*", "system": "Sagittarius A*", "aliases": ["Sag A", "Sag A*"] }
+    {
+      "id": "felicity_farseer",
+      "name": "Felicity Farseer",
+      "system": "Deciat",
+      "aliases": [
+        "Farseer",
+        "Farseer Inc"
+      ]
+    },
+    {
+      "id": "elvira_martuuk",
+      "name": "Elvira Martuuk",
+      "system": "Khun",
+      "aliases": [
+        "Martuuk",
+        "Long Sight Base"
+      ]
+    },
+    {
+      "id": "selene_jean",
+      "name": "Selene Jean",
+      "system": "Kuk",
+      "aliases": [
+        "Prospector's Rest"
+      ]
+    },
+    {
+      "id": "tod_mcquinn",
+      "name": "Tod 'The Blaster' McQuinn",
+      "system": "Wolf 397",
+      "aliases": [
+        "Tod McQuinn",
+        "The Blaster",
+        "Trophy Camp"
+      ]
+    },
+    {
+      "id": "marco_qwent",
+      "name": "Marco Qwent",
+      "system": "Sirius",
+      "aliases": [
+        "Qwent",
+        "Qwent Research Base"
+      ]
+    },
+    {
+      "id": "professor_palin",
+      "name": "Professor Palin",
+      "system": "Arque",
+      "aliases": [
+        "Palin",
+        "Abel Laboratory"
+      ]
+    },
+    {
+      "id": "lei_chung",
+      "name": "Lei Chung",
+      "system": "Laksak",
+      "aliases": [
+        "Trader's Rest"
+      ]
+    },
+    {
+      "id": "hera_tani",
+      "name": "Hera Tani",
+      "system": "Kuwemaki",
+      "aliases": [
+        "The Jet's Hole"
+      ]
+    },
+    {
+      "id": "didi_vatermann",
+      "name": "Didi Vatermann",
+      "system": "Leesti",
+      "aliases": [
+        "Vatermann",
+        "Vatermann LLC"
+      ]
+    },
+    {
+      "id": "bill_turner",
+      "name": "Bill Turner",
+      "system": "Alioth",
+      "aliases": [
+        "Turner Metallics"
+      ]
+    },
+    {
+      "id": "ram_tah",
+      "name": "Ram Tah",
+      "system": "Meene",
+      "aliases": [
+        "Phoenix Base"
+      ]
+    },
+    {
+      "id": "lori_jameson",
+      "name": "Lori Jameson",
+      "system": "Shinrarta Dezhra",
+      "aliases": [
+        "Jameson Base"
+      ]
+    },
+    {
+      "id": "chloe_sedesi",
+      "name": "Chloe Sedesi",
+      "system": "Shenve",
+      "aliases": [
+        "Cinder Dock"
+      ]
+    },
+    {
+      "id": "the_dweller",
+      "name": "The Dweller",
+      "system": "Wyrd",
+      "aliases": [
+        "Dweller",
+        "Black Hide"
+      ]
+    },
+    {
+      "id": "liz_ryder",
+      "name": "Liz Ryder",
+      "system": "Eurybia",
+      "aliases": [
+        "Demolition Unlimited"
+      ]
+    },
+    {
+      "id": "zacariah_nemo",
+      "name": "Zacariah Nemo",
+      "system": "Yoru",
+      "aliases": [
+        "Nemo",
+        "Nemo Cyber Party Base"
+      ]
+    },
+    {
+      "id": "juri_ishmaak",
+      "name": "Juri Ishmaak",
+      "system": "Giryak",
+      "aliases": [
+        "Pater's Memorial"
+      ]
+    },
+    {
+      "id": "broo_tarquin",
+      "name": "Broo Tarquin",
+      "system": "Muang",
+      "aliases": [
+        "Broo's Legacy"
+      ]
+    },
+    {
+      "id": "bris_dekker",
+      "name": "Colonel Bris Dekker",
+      "system": "Sol",
+      "aliases": [
+        "Bris Dekker",
+        "Dekker's Yard"
+      ]
+    },
+    {
+      "id": "tiana_fortune",
+      "name": "Tiana Fortune",
+      "system": "Achenar",
+      "aliases": [
+        "Fortune's Loss"
+      ]
+    },
+    {
+      "id": "the_sarge",
+      "name": "The Sarge",
+      "system": "Beta-3 Tucani",
+      "aliases": [
+        "The Beach"
+      ]
+    },
+    {
+      "id": "mel_brandon",
+      "name": "Mel Brandon",
+      "system": "Luchtaine",
+      "aliases": [
+        "The Brig"
+      ]
+    },
+    {
+      "id": "marsha_hicks",
+      "name": "Marsha Hicks",
+      "system": "Tir",
+      "aliases": [
+        "The Watchtower"
+      ]
+    },
+    {
+      "id": "etienne_dorn",
+      "name": "Etienne Dorn",
+      "system": "Los",
+      "aliases": [
+        "Kraken's Retreat"
+      ]
+    },
+    {
+      "id": "petra_olmanova",
+      "name": "Petra Olmanova",
+      "system": "Asura",
+      "aliases": [
+        "Sanctuary"
+      ]
+    },
+    {
+      "id": "domino_green",
+      "name": "Domino Green",
+      "system": "Orishis",
+      "aliases": [
+        "The Jackrabbit"
+      ]
+    },
+    {
+      "id": "hero_ferrari",
+      "name": "Hero Ferrari",
+      "system": "Siris",
+      "aliases": [
+        "Nevermore Terrace"
+      ]
+    },
+    {
+      "id": "jude_navarro",
+      "name": "Jude Navarro",
+      "system": "Aurai",
+      "aliases": [
+        "Marshall's Drift"
+      ]
+    },
+    {
+      "id": "kit_fowler",
+      "name": "Kit Fowler",
+      "system": "Capoya",
+      "aliases": [
+        "The Last Call"
+      ]
+    },
+    {
+      "id": "oden_geiger",
+      "name": "Oden Geiger",
+      "system": "Candiaei",
+      "aliases": [
+        "Ankh's Promise"
+      ]
+    },
+    {
+      "id": "terra_velasquez",
+      "name": "Terra Velasquez",
+      "system": "Shou Xing",
+      "aliases": [
+        "Rascal's Choice"
+      ]
+    },
+    {
+      "id": "uma_laszlo",
+      "name": "Uma Laszlo",
+      "system": "Xuane",
+      "aliases": [
+        "Laszlo's Resolve"
+      ]
+    },
+    {
+      "id": "wellington_beck",
+      "name": "Wellington Beck",
+      "system": "Jolapa",
+      "aliases": [
+        "Beck Facility"
+      ]
+    },
+    {
+      "id": "yarden_bond",
+      "name": "Yarden Bond",
+      "system": "Bayan",
+      "aliases": [
+        "Salamander Bank"
+      ]
+    },
+    {
+      "id": "baltanos",
+      "name": "Baltanos",
+      "system": "Deriso",
+      "aliases": [
+        "The Divine Apparatus"
+      ]
+    },
+    {
+      "id": "eleanor_bresa",
+      "name": "Eleanor Bresa",
+      "system": "Desy",
+      "aliases": [
+        "Bresa Modifications"
+      ]
+    },
+    {
+      "id": "rosa_dayette",
+      "name": "Rosa Dayette",
+      "system": "Kojeara",
+      "aliases": [
+        "Rosa's Shop"
+      ]
+    },
+    {
+      "id": "yi_shen",
+      "name": "Yi Shen",
+      "system": "Einheriar",
+      "aliases": [
+        "Eidolon Hold"
+      ]
+    },
+    {
+      "id": "jamesons_crash_site",
+      "name": "Jameson's Crash Site",
+      "system": "HIP 12099",
+      "aliases": [
+        "Jameson Crash Site",
+        "Jameson Cobra"
+      ]
+    },
+    {
+      "id": "davs_hope",
+      "name": "Dav's Hope",
+      "system": "Hyades Sector DR-V c2-23",
+      "aliases": [
+        "Davs Hope"
+      ]
+    },
+    {
+      "id": "bug_killer",
+      "name": "Bug Killer Crashed Anaconda",
+      "system": "HIP 16613",
+      "aliases": [
+        "Bug Killer",
+        "Bugkiller"
+      ]
+    },
+    {
+      "id": "jameson_memorial",
+      "name": "Jameson Memorial",
+      "system": "Shinrarta Dezhra",
+      "aliases": [
+        "Founders World"
+      ]
+    },
+    {
+      "id": "hutton_orbital",
+      "name": "Hutton Orbital",
+      "system": "Alpha Centauri",
+      "aliases": [
+        "Hutton"
+      ]
+    },
+    {
+      "id": "colonia",
+      "name": "Colonia",
+      "system": "Colonia",
+      "aliases": [
+        "Jaques Station"
+      ]
+    },
+    {
+      "id": "sagittarius_a",
+      "name": "Sagittarius A*",
+      "system": "Sagittarius A*",
+      "aliases": [
+        "Sag A",
+        "Sag A*"
+      ]
+    }
   ],
   "chitchat_events": [
     "FSDJump",
@@ -97,65 +425,330 @@
     }
   ],
   "trigger_events": [
-    { "category": "Navigation & Travel", "event": "StartJump", "label": "Charging Jump (StartJump)", "description": "Fires when initiating a hyperspace or supercruise jump." },
-    { "category": "Navigation & Travel", "event": "RoutePlotted", "label": "Route Plotted (RoutePlotted)", "description": "Fires when a new destination star system is plotted in the Galaxy Map." },
-    { "category": "Navigation & Travel", "event": "FSDJump", "label": "Arrived in New System (FSDJump)", "description": "Fires right after completing a hyperspace jump into a star system." },
-    { "category": "Navigation & Travel", "event": "SupercruiseEntry", "label": "Entered Supercruise (SupercruiseEntry)", "description": "Fires upon entering supercruise." },
-    { "category": "Navigation & Travel", "event": "SupercruiseExit", "label": "Dropped from Supercruise (SupercruiseExit)", "description": "Fires when dropping into normal space." },
-    { "category": "Navigation & Travel", "event": "ApproachBody", "label": "Approaching Planet / Moon (ApproachBody)", "description": "Fires when entering orbital cruise near a body." },
-    { "category": "Navigation & Travel", "event": "LeaveBody", "label": "Leaving Planet / Moon (LeaveBody)", "description": "Fires when leaving orbital cruise around a body." },
-    { "category": "Navigation & Travel", "event": "Touchdown", "label": "Landed on Surface (Touchdown)", "description": "Fires upon touching down on a planetary surface." },
-    { "category": "Navigation & Travel", "event": "Liftoff", "label": "Lifted Off Surface (Liftoff)", "description": "Fires when taking off from a planetary surface." },
-    { "category": "Navigation & Travel", "event": "FuelScoop", "label": "Fuel Scooping (FuelScoop)", "description": "Fires when scooping fuel from a star." },
-    { "category": "Navigation & Travel", "event": "FuelLevel", "label": "Low Fuel Threshold (FuelLevel)", "description": "Fires when main fuel percentage drops below configured warning thresholds (e.g. <25% or <10%)." },
-    { "category": "Navigation & Travel", "event": "JetConeBoost", "label": "Neutron / White Dwarf Supercharge (JetConeBoost)", "description": "Fires when FSD is supercharged in a jet cone." },
-
-    { "category": "Docking & Starport", "event": "DockingRequested", "label": "Docking Requested (DockingRequested)", "description": "Fires when transmitting a docking request." },
-    { "category": "Docking & Starport", "event": "DockingGranted", "label": "Docking Clearance Granted (DockingGranted)", "description": "Fires when a station or carrier assigns a landing pad." },
-    { "category": "Docking & Starport", "event": "DockingDenied", "label": "Docking Request Denied (DockingDenied)", "description": "Fires when docking clearance is denied." },
-    { "category": "Docking & Starport", "event": "Docked", "label": "Docked at Station / Carrier (Docked)", "description": "Fires upon landing and docking at a starport, outpost, settlement, or carrier." },
-    { "category": "Docking & Starport", "event": "Undocked", "label": "Undocked from Pad (Undocked)", "description": "Fires when lifting off and undocking from a pad." },
-    { "category": "Docking & Starport", "event": "RefuelAll", "label": "Ship Refueled (RefuelAll)", "description": "Fires when refueling at a station." },
-    { "category": "Docking & Starport", "event": "RepairAll", "label": "Ship Repaired (RepairAll)", "description": "Fires when repairing at a station." },
-
-    { "category": "Combat & Emergencies", "event": "UnderAttack", "label": "Under Hostile Fire (UnderAttack)", "description": "Fires when your ship takes hostile fire." },
-    { "category": "Combat & Emergencies", "event": "Interdicted", "label": "Pulled Out by Interdiction (Interdicted)", "description": "Fires when pulled out of supercruise by an interdiction." },
-    { "category": "Combat & Emergencies", "event": "EscapeInterdiction", "label": "Evaded Interdiction (EscapeInterdiction)", "description": "Fires when successfully escaping an interdiction." },
-    { "category": "Combat & Emergencies", "event": "ShieldState", "label": "Shields Down / Restored (ShieldState)", "description": "Fires when shields drop or come back online." },
-    { "category": "Combat & Emergencies", "event": "HullDamage", "label": "Hull Taking Damage (HullDamage)", "description": "Fires when hull integrity drops across damage thresholds." },
-    { "category": "Combat & Emergencies", "event": "HeatWarning", "label": "Heat Critical / >90% (HeatWarning)", "description": "Fires when ship thermal level reaches warning threshold (before heat damage)." },
-    { "category": "Combat & Emergencies", "event": "HeatDamage", "label": "Taking Thermal Damage (HeatDamage)", "description": "Fires when overheating causes module/hull damage." },
-    { "category": "Combat & Emergencies", "event": "Bounty", "label": "Bounty Awarded / Kill Confirmed (Bounty)", "description": "Fires when destroying a wanted target." },
-    { "category": "Combat & Emergencies", "event": "FighterDestroyed", "label": "Fighter Destroyed (FighterDestroyed)", "description": "Fires when your ship-launched fighter is destroyed." },
-    { "category": "Combat & Emergencies", "event": "Died", "label": "Ship Destroyed (Died)", "description": "Fires upon ship destruction." },
-
-    { "category": "Exploration & Exobiology", "event": "FSSDiscoveryScan", "label": "System Honk Completed (FSSDiscoveryScan)", "description": "Fires after completing a Discovery Scanner honk." },
-    { "category": "Exploration & Exobiology", "event": "FSSAllBodiesFound", "label": "All System Bodies Found (FSSAllBodiesFound)", "description": "Fires when every body in the system has been scanned in FSS." },
-    { "category": "Exploration & Exobiology", "event": "Scan", "label": "Body / Star Scanned (Scan)", "description": "Fires on detailed scan of a star or planet." },
-    { "category": "Exploration & Exobiology", "event": "SAAScanComplete", "label": "Surface Mapping Complete (SAAScanComplete)", "description": "Fires when finishing a DSS surface map of a body." },
-    { "category": "Exploration & Exobiology", "event": "CodexEntry", "label": "New Codex Discovery (CodexEntry)", "description": "Fires when discovering a new Codex entry." },
-    { "category": "Exploration & Exobiology", "event": "ScanOrganic", "label": "Exobiology Sample Scanned (ScanOrganic)", "description": "Fires when scanning biological samples on foot." },
-
-    { "category": "Mining & Cargo", "event": "ProspectedAsteroid", "label": "Asteroid Prospected (ProspectedAsteroid)", "description": "Fires when a prospector limpet analyzes an asteroid." },
-    { "category": "Mining & Cargo", "event": "MiningRefined", "label": "Ore Refined (MiningRefined)", "description": "Fires when the refinery produces a ton of refined ore." },
-    { "category": "Mining & Cargo", "event": "CollectCargo", "label": "Cargo Collected (CollectCargo)", "description": "Fires when scooping or limpet-collecting cargo." },
-
-    { "category": "Missions, Trade & Signals", "event": "MissionAccepted", "label": "Mission Accepted (MissionAccepted)", "description": "Fires when accepting a new mission." },
-    { "category": "Missions, Trade & Signals", "event": "MissionCompleted", "label": "Mission Completed (MissionCompleted)", "description": "Fires when turning in a mission." },
-    { "category": "Missions, Trade & Signals", "event": "MissionFailed", "label": "Mission Failed (MissionFailed)", "description": "Fires when a mission fails or expires." },
-    { "category": "Missions, Trade & Signals", "event": "MarketBuy", "label": "Commodities Purchased (MarketBuy)", "description": "Fires when buying commodities at a market." },
-    { "category": "Missions, Trade & Signals", "event": "MarketSell", "label": "Commodities Sold (MarketSell)", "description": "Fires when selling commodities at a market." },
-    { "category": "Missions, Trade & Signals", "event": "ColonisationContribution", "label": "Construction Delivery Made (ColonisationContribution)", "description": "Fires when delivering commodities to a colonisation construction depot." },
-    { "category": "Missions, Trade & Signals", "event": "ColonisationConstructionDepot", "label": "Construction Depot Status Updated (ColonisationConstructionDepot)", "description": "Fires with live construction project progress and remaining material requirements." },
-    { "category": "Missions, Trade & Signals", "event": "USSDrop", "label": "Dropped into Signal Source (USSDrop)", "description": "Fires when dropping into a signal source." },
-    { "category": "Missions, Trade & Signals", "event": "ReceiveText", "label": "Incoming Comms / NPC Hail (ReceiveText)", "description": "Fires when receiving an in-game message or pirate hail." },
-
-    { "category": "Fleet Carrier, SRV & On-Foot", "event": "CarrierJumpRequest", "label": "Carrier Jump Scheduled (CarrierJumpRequest)", "description": "Fires when scheduling a Fleet Carrier jump." },
-    { "category": "Fleet Carrier, SRV & On-Foot", "event": "CarrierJump", "label": "Carrier Arrived in System (CarrierJump)", "description": "Fires when your Fleet Carrier completes a jump." },
-    { "category": "Fleet Carrier, SRV & On-Foot", "event": "LaunchSRV", "label": "SRV Deployed (LaunchSRV)", "description": "Fires when deploying the SRV from your ship." },
-    { "category": "Fleet Carrier, SRV & On-Foot", "event": "DockSRV", "label": "SRV Boarded Ship (DockSRV)", "description": "Fires when docking the SRV back into your ship." },
-    { "category": "Fleet Carrier, SRV & On-Foot", "event": "Disembark", "label": "Disembarked on Foot (Disembark)", "description": "Fires when stepping out on foot." },
-    { "category": "Fleet Carrier, SRV & On-Foot", "event": "Embark", "label": "Boarded Ship from Foot (Embark)", "description": "Fires when boarding your ship from on foot." }
+    {
+      "category": "Navigation & Travel",
+      "event": "FSDCharging",
+      "label": "FSD Started Charging (FSDCharging)",
+      "description": "Fires the instant your Frame Shift Drive begins charging (Status.json bit 17)."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "StartJump",
+      "label": "Charging Jump (StartJump)",
+      "description": "Fires when initiating a hyperspace or supercruise jump."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "RoutePlotted",
+      "label": "Route Plotted (RoutePlotted)",
+      "description": "Fires when a new destination star system is plotted in the Galaxy Map."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "FSDJump",
+      "label": "Arrived in New System (FSDJump)",
+      "description": "Fires right after completing a hyperspace jump into a star system."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "SupercruiseEntry",
+      "label": "Entered Supercruise (SupercruiseEntry)",
+      "description": "Fires upon entering supercruise."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "SupercruiseExit",
+      "label": "Dropped from Supercruise (SupercruiseExit)",
+      "description": "Fires when dropping into normal space."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "ApproachBody",
+      "label": "Approaching Planet / Moon (ApproachBody)",
+      "description": "Fires when entering orbital cruise near a body."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "LeaveBody",
+      "label": "Leaving Planet / Moon (LeaveBody)",
+      "description": "Fires when leaving orbital cruise around a body."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "Touchdown",
+      "label": "Landed on Surface (Touchdown)",
+      "description": "Fires upon touching down on a planetary surface."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "Liftoff",
+      "label": "Lifted Off Surface (Liftoff)",
+      "description": "Fires when taking off from a planetary surface."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "FuelScoop",
+      "label": "Fuel Scooping (FuelScoop)",
+      "description": "Fires when scooping fuel from a star."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "FuelLevel",
+      "label": "Low Fuel Threshold (FuelLevel)",
+      "description": "Fires when main fuel percentage drops below configured warning thresholds (e.g. <25% or <10%)."
+    },
+    {
+      "category": "Navigation & Travel",
+      "event": "JetConeBoost",
+      "label": "Neutron / White Dwarf Supercharge (JetConeBoost)",
+      "description": "Fires when FSD is supercharged in a jet cone."
+    },
+    {
+      "category": "Docking & Starport",
+      "event": "DockingRequested",
+      "label": "Docking Requested (DockingRequested)",
+      "description": "Fires when transmitting a docking request."
+    },
+    {
+      "category": "Docking & Starport",
+      "event": "DockingGranted",
+      "label": "Docking Clearance Granted (DockingGranted)",
+      "description": "Fires when a station or carrier assigns a landing pad."
+    },
+    {
+      "category": "Docking & Starport",
+      "event": "DockingDenied",
+      "label": "Docking Request Denied (DockingDenied)",
+      "description": "Fires when docking clearance is denied."
+    },
+    {
+      "category": "Docking & Starport",
+      "event": "Docked",
+      "label": "Docked at Station / Carrier (Docked)",
+      "description": "Fires upon landing and docking at a starport, outpost, settlement, or carrier."
+    },
+    {
+      "category": "Docking & Starport",
+      "event": "Undocked",
+      "label": "Undocked from Pad (Undocked)",
+      "description": "Fires when lifting off and undocking from a pad."
+    },
+    {
+      "category": "Docking & Starport",
+      "event": "RefuelAll",
+      "label": "Ship Refueled (RefuelAll)",
+      "description": "Fires when refueling at a station."
+    },
+    {
+      "category": "Docking & Starport",
+      "event": "RepairAll",
+      "label": "Ship Repaired (RepairAll)",
+      "description": "Fires when repairing at a station."
+    },
+    {
+      "category": "Combat & Emergencies",
+      "event": "UnderAttack",
+      "label": "Under Hostile Fire (UnderAttack)",
+      "description": "Fires when your ship takes hostile fire."
+    },
+    {
+      "category": "Combat & Emergencies",
+      "event": "Interdicted",
+      "label": "Pulled Out by Interdiction (Interdicted)",
+      "description": "Fires when pulled out of supercruise by an interdiction."
+    },
+    {
+      "category": "Combat & Emergencies",
+      "event": "EscapeInterdiction",
+      "label": "Evaded Interdiction (EscapeInterdiction)",
+      "description": "Fires when successfully escaping an interdiction."
+    },
+    {
+      "category": "Combat & Emergencies",
+      "event": "ShieldState",
+      "label": "Shields Down / Restored (ShieldState)",
+      "description": "Fires when shields drop or come back online."
+    },
+    {
+      "category": "Combat & Emergencies",
+      "event": "HullDamage",
+      "label": "Hull Taking Damage (HullDamage)",
+      "description": "Fires when hull integrity drops across damage thresholds."
+    },
+    {
+      "category": "Combat & Emergencies",
+      "event": "HeatWarning",
+      "label": "Heat Critical / >90% (HeatWarning)",
+      "description": "Fires when ship thermal level reaches warning threshold (before heat damage)."
+    },
+    {
+      "category": "Combat & Emergencies",
+      "event": "HeatDamage",
+      "label": "Taking Thermal Damage (HeatDamage)",
+      "description": "Fires when overheating causes module/hull damage."
+    },
+    {
+      "category": "Combat & Emergencies",
+      "event": "Bounty",
+      "label": "Bounty Awarded / Kill Confirmed (Bounty)",
+      "description": "Fires when destroying a wanted target."
+    },
+    {
+      "category": "Combat & Emergencies",
+      "event": "FighterDestroyed",
+      "label": "Fighter Destroyed (FighterDestroyed)",
+      "description": "Fires when your ship-launched fighter is destroyed."
+    },
+    {
+      "category": "Combat & Emergencies",
+      "event": "Died",
+      "label": "Ship Destroyed (Died)",
+      "description": "Fires upon ship destruction."
+    },
+    {
+      "category": "Exploration & Exobiology",
+      "event": "FSSDiscoveryScan",
+      "label": "System Honk Completed (FSSDiscoveryScan)",
+      "description": "Fires after completing a Discovery Scanner honk."
+    },
+    {
+      "category": "Exploration & Exobiology",
+      "event": "FSSAllBodiesFound",
+      "label": "All System Bodies Found (FSSAllBodiesFound)",
+      "description": "Fires when every body in the system has been scanned in FSS."
+    },
+    {
+      "category": "Exploration & Exobiology",
+      "event": "Scan",
+      "label": "Body / Star Scanned (Scan)",
+      "description": "Fires on detailed scan of a star or planet."
+    },
+    {
+      "category": "Exploration & Exobiology",
+      "event": "SAAScanComplete",
+      "label": "Surface Mapping Complete (SAAScanComplete)",
+      "description": "Fires when finishing a DSS surface map of a body."
+    },
+    {
+      "category": "Exploration & Exobiology",
+      "event": "CodexEntry",
+      "label": "New Codex Discovery (CodexEntry)",
+      "description": "Fires when discovering a new Codex entry."
+    },
+    {
+      "category": "Exploration & Exobiology",
+      "event": "ScanOrganic",
+      "label": "Exobiology Sample Scanned (ScanOrganic)",
+      "description": "Fires when scanning biological samples on foot."
+    },
+    {
+      "category": "Mining & Cargo",
+      "event": "ProspectedAsteroid",
+      "label": "Asteroid Prospected (ProspectedAsteroid)",
+      "description": "Fires when a prospector limpet analyzes an asteroid."
+    },
+    {
+      "category": "Mining & Cargo",
+      "event": "MiningRefined",
+      "label": "Ore Refined (MiningRefined)",
+      "description": "Fires when the refinery produces a ton of refined ore."
+    },
+    {
+      "category": "Mining & Cargo",
+      "event": "CollectCargo",
+      "label": "Cargo Collected (CollectCargo)",
+      "description": "Fires when scooping or limpet-collecting cargo."
+    },
+    {
+      "category": "Missions, Trade & Signals",
+      "event": "MissionAccepted",
+      "label": "Mission Accepted (MissionAccepted)",
+      "description": "Fires when accepting a new mission."
+    },
+    {
+      "category": "Missions, Trade & Signals",
+      "event": "MissionCompleted",
+      "label": "Mission Completed (MissionCompleted)",
+      "description": "Fires when turning in a mission."
+    },
+    {
+      "category": "Missions, Trade & Signals",
+      "event": "MissionFailed",
+      "label": "Mission Failed (MissionFailed)",
+      "description": "Fires when a mission fails or expires."
+    },
+    {
+      "category": "Missions, Trade & Signals",
+      "event": "MarketBuy",
+      "label": "Commodities Purchased (MarketBuy)",
+      "description": "Fires when buying commodities at a market."
+    },
+    {
+      "category": "Missions, Trade & Signals",
+      "event": "MarketSell",
+      "label": "Commodities Sold (MarketSell)",
+      "description": "Fires when selling commodities at a market."
+    },
+    {
+      "category": "Missions, Trade & Signals",
+      "event": "ColonisationContribution",
+      "label": "Construction Delivery Made (ColonisationContribution)",
+      "description": "Fires when delivering commodities to a colonisation construction depot."
+    },
+    {
+      "category": "Missions, Trade & Signals",
+      "event": "ColonisationConstructionDepot",
+      "label": "Construction Depot Status Updated (ColonisationConstructionDepot)",
+      "description": "Fires with live construction project progress and remaining material requirements."
+    },
+    {
+      "category": "Missions, Trade & Signals",
+      "event": "USSDrop",
+      "label": "Dropped into Signal Source (USSDrop)",
+      "description": "Fires when dropping into a signal source."
+    },
+    {
+      "category": "Missions, Trade & Signals",
+      "event": "ReceiveText",
+      "label": "Incoming Comms / NPC Hail (ReceiveText)",
+      "description": "Fires when receiving an in-game message or pirate hail."
+    },
+    {
+      "category": "Fleet Carrier, SRV & On-Foot",
+      "event": "CarrierJumpRequest",
+      "label": "Carrier Jump Scheduled (CarrierJumpRequest)",
+      "description": "Fires when scheduling a Fleet Carrier jump."
+    },
+    {
+      "category": "Fleet Carrier, SRV & On-Foot",
+      "event": "CarrierJump",
+      "label": "Carrier Arrived in System (CarrierJump)",
+      "description": "Fires when your Fleet Carrier completes a jump."
+    },
+    {
+      "category": "Fleet Carrier, SRV & On-Foot",
+      "event": "LaunchSRV",
+      "label": "SRV Deployed (LaunchSRV)",
+      "description": "Fires when deploying the SRV from your ship."
+    },
+    {
+      "category": "Fleet Carrier, SRV & On-Foot",
+      "event": "DockSRV",
+      "label": "SRV Boarded Ship (DockSRV)",
+      "description": "Fires when docking the SRV back into your ship."
+    },
+    {
+      "category": "Fleet Carrier, SRV & On-Foot",
+      "event": "Disembark",
+      "label": "Disembarked on Foot (Disembark)",
+      "description": "Fires when stepping out on foot."
+    },
+    {
+      "category": "Fleet Carrier, SRV & On-Foot",
+      "event": "Embark",
+      "label": "Boarded Ship from Foot (Embark)",
+      "description": "Fires when boarding your ship from on foot."
+    }
   ],
   "default_triggers": [
     {
@@ -167,7 +760,21 @@
       "action_type": "key_sequence",
       "action_label": "Discovery Scan (Hold Secondary Fire 5.8s)",
       "description": "Holds Secondary Fire (Right Mouse) for 5.8s after entering a new system. Edit to change the button/key to match your fire group.",
-      "steps": [{ "action": "click", "button": "right", "hold_ms": 5800 }],
+      "steps": [
+        {
+          "action": "click",
+          "button": "right",
+          "hold_ms": 5800
+        },
+        {
+          "action": "wait",
+          "ms": 250
+        },
+        {
+          "action": "trigger_bind",
+          "phrase": "retract hardpoints"
+        }
+      ],
       "delay_ms": 2500,
       "cooldown_sec": 10,
       "enabled": false
@@ -177,10 +784,10 @@
       "name": "Auto Deploy Weapons",
       "event": "UnderAttack",
       "event_label": "Enemy Attacks",
-      "condition": "!state.hardpoints_deployed",
+      "condition": "state.has_weapons and not state.hardpoints_deployed and not state.supercruise and not state.docked",
       "action_type": "keybind",
       "action_label": "Deploy Hardpoints",
-      "description": "Automatically deploys hardpoints when coming under fire if weapons are currently stowed.",
+      "description": "Automatically deploys hardpoints if attacked — ONLY when your ship actually has combat weapons installed (skips unarmed haulers/explorers).",
       "phrase": "deploy hardpoints",
       "delay_ms": 200,
       "cooldown_sec": 15,
@@ -192,13 +799,36 @@
       "event": "Docked",
       "event_label": "Docked at Station / Carrier",
       "condition": "",
-      "action_type": "ui_task",
-      "action_label": "Refuel, Repair & Restock (Single Pass)",
-      "description": "In one fast pass after docking, verifies cursor highlight, moves UP to the Refuel icon, and activates Refuel, Repair, and Restock in sequence using your synced UI keys (yields immediately if you move your mouse).",
-      "goal": "On the station or construction main menu, FIRST verify which button is currently highlighted (it normally starts on Starport/Construction Services — NEVER press Space while Starport/Construction Services is highlighted!). Press Up Arrow first to move highlight onto the top-left Refuel icon, then activate Refuel, UI Right, Repair, UI Right, Restock using synced UI keys; skip any disabled/0 CR buttons and stop immediately without closing the station menu",
-      "delay_ms": 5200,
+      "action_type": "ui_align_sweep",
+      "skip_recipe_cache": true,
+      "action_label": "Fast 1-Shot Align & Refuel/Repair/Restock Sweep",
+      "description": "Presses Up immediately on dock, uses one quick low-res visual check to confirm which top icon is highlighted, aligns to Refuel (slot 0), and sweeps Space -> Right -> Space -> Right -> Space in ~3 seconds (never hits Enter Hangar; yields if mouse moves).",
+      "delay_ms": 900,
       "cooldown_sec": 20,
-      "enabled": false
+      "enabled": false,
+      "pre_keys": [
+        "up"
+      ],
+      "slots": [
+        "Refuel (fuel droplet icon, leftmost slot 0)",
+        "Repair (wrench icon, slot 1)",
+        "Restock (ammo/bullets icon, slot 2)",
+        "Enter Hangar (down-arrow icon, slot 3 if present on starports)"
+      ],
+      "target_slot": 0,
+      "align_left_key": "left",
+      "align_right_key": "right",
+      "sweep_keys": [
+        "space",
+        "right",
+        "space",
+        "right",
+        "space"
+      ],
+      "row_description": "top station service icon row (above Starport/Construction Services)",
+      "pre_wait_ms": 220,
+      "arrow_interval_ms": 200,
+      "space_dwell_ms": 380
     },
     {
       "id": "auto_trade_check_on_route",
@@ -218,14 +848,33 @@
       "name": "Scoopable Star Check on FSD Charge (KGBFOAM)",
       "event": "StartJump",
       "event_label": "Charging Jump (StartJump)",
-      "condition": "state.next_star_class != ''",
+      "condition": "state.next_star_class != '' and state.has_fuel_scoop",
       "action_type": "speak",
       "action_label": "Report Next Star Scoopable Status",
-      "description": "On FSD spin-up for a hyperspace jump, tells you the destination star class and whether it is fuel-scoopable (KGBFOAM).",
+      "description": "On FSD spin-up for a hyperspace jump, tells you the destination star class and whether it is fuel-scoopable (KGBFOAM) — only fires if a Fuel Scoop is installed on your ship.",
       "speak_text": "Jumping to {next_star_system} — Class {next_star_class} star ({next_star_scoopable}).",
       "delay_ms": 0,
       "cooldown_sec": 10,
       "enabled": false
+    },
+    {
+      "id": "auto_full_throttle_on_fsd",
+      "name": "Full Throttle on FSD Charge",
+      "event": "FSDCharging",
+      "event_label": "FSD Started Charging (FSDCharging)",
+      "condition": "",
+      "action_type": "key_sequence",
+      "action_label": "Set Full Throttle (100%)",
+      "description": "The instant your Frame Shift Drive begins charging, automatically sets throttle to 100% so your ship accelerates into the jump immediately.",
+      "steps": [
+        {
+          "action": "trigger_bind",
+          "phrase": "full throttle"
+        }
+      ],
+      "delay_ms": 150,
+      "cooldown_sec": 8,
+      "enabled": true
     },
     {
       "id": "auto_fuel_low_25",
@@ -342,23 +991,61 @@
       "map_key": "m",
       "open_wait_sec": 1.4,
       "pre_input_steps": [
-        { "bind_actions": ["ui panel up", "UI_Up"], "hold_ms": 100, "delay_ms": 250 },
-        { "bind_actions": ["ui panel select", "UI_Select"], "hold_ms": 100, "delay_ms": 250 }
+        {
+          "bind_actions": [
+            "ui panel up",
+            "UI_Up"
+          ],
+          "hold_ms": 100,
+          "delay_ms": 250
+        },
+        {
+          "bind_actions": [
+            "ui panel select",
+            "UI_Select"
+          ],
+          "hold_ms": 100,
+          "delay_ms": 250
+        }
       ],
       "search_box_visual_hint": "Galaxy Map search text box labeled 'Search' near the top of the screen",
       "input_method": "clipboard_paste",
       "submit_key": "",
       "select_result_wait_sec": 0.45,
       "post_input_keys": [
-        { "bind_actions": ["ui panel down", "UI_Down"], "hold_ms": 100, "delay_ms": 300 },
-        { "bind_actions": ["ui panel select", "UI_Select"], "hold_ms": 100, "delay_ms": 1100 },
-        { "bind_actions": ["galaxy cam yaw left", "CamYawLeft"], "hold_ms": 250, "delay_ms": 300 }
+        {
+          "bind_actions": [
+            "ui panel down",
+            "UI_Down"
+          ],
+          "hold_ms": 100,
+          "delay_ms": 300
+        },
+        {
+          "bind_actions": [
+            "ui panel select",
+            "UI_Select"
+          ],
+          "hold_ms": 100,
+          "delay_ms": 1100
+        },
+        {
+          "bind_actions": [
+            "galaxy cam yaw left",
+            "CamYawLeft"
+          ],
+          "hold_ms": 250,
+          "delay_ms": 300
+        }
       ],
       "plot_visual_hint": "Route Plotter / Plot Route button icon on the right-hand system info sidebar",
       "prefer_plot_key_first": true,
       "pre_plot_move_center": false,
       "pre_plot_mouse_nudge": false,
-      "plot_bind_actions": ["ui panel select", "UI_Select"],
+      "plot_bind_actions": [
+        "ui panel select",
+        "UI_Select"
+      ],
       "plot_hold_sec": 1.25,
       "close_map_on_verified": true,
       "verify_telemetry_field": "route_destination",
@@ -398,92 +1085,143 @@
       "DeployHeatSink": {
         "phrase": "deploy heat sink",
         "description": "Deploy Heat Sink",
-        "aliases": ["heat sink", "pop heat sink", "fire heat sink"]
+        "aliases": [
+          "heat sink",
+          "pop heat sink",
+          "fire heat sink"
+        ]
       },
       "ToggleFlightAssist": {
         "phrase": "toggle flight assist",
         "description": "Toggle Flight Assist",
-        "aliases": ["flight assist", "fa off", "fa on"]
+        "aliases": [
+          "flight assist",
+          "fa off",
+          "fa on"
+        ]
       },
       "ChargeECM": {
         "phrase": "charge ecm",
         "description": "Charge ECM",
-        "aliases": ["ecm", "fire ecm"]
+        "aliases": [
+          "ecm",
+          "fire ecm"
+        ]
       },
       "UseShieldCell": {
         "phrase": "use shield cell",
         "description": "Fire Shield Cell Bank",
-        "aliases": ["shield cell", "pop shield cell", "scb"]
+        "aliases": [
+          "shield cell",
+          "pop shield cell",
+          "scb"
+        ]
       },
       "FireChaffLauncher": {
         "phrase": "fire chaff",
         "description": "Fire Chaff Launcher",
-        "aliases": ["deploy chaff", "chaff"]
+        "aliases": [
+          "deploy chaff",
+          "chaff"
+        ]
       },
       "IncreaseEnginesPower": {
         "phrase": "divert power to engines",
         "description": "Power to Engines",
-        "aliases": ["power to engines", "pips to engines"]
+        "aliases": [
+          "power to engines",
+          "pips to engines"
+        ]
       },
       "IncreaseWeaponsPower": {
         "phrase": "divert power to weapons",
         "description": "Power to Weapons",
-        "aliases": ["power to weapons", "pips to weapons"]
+        "aliases": [
+          "power to weapons",
+          "pips to weapons"
+        ]
       },
       "IncreaseSystemsPower": {
         "phrase": "divert power to systems",
         "description": "Power to Systems",
-        "aliases": ["power to systems", "pips to systems", "power to shields"]
+        "aliases": [
+          "power to systems",
+          "pips to systems",
+          "power to shields"
+        ]
       },
       "ResetPowerDistribution": {
         "phrase": "balance power",
         "description": "Balance Power Distribution",
-        "aliases": ["reset power", "equalize power"]
+        "aliases": [
+          "reset power",
+          "equalize power"
+        ]
       },
       "UI_Up": {
         "phrase": "ui panel up",
         "description": "UI Panel Up",
-        "aliases": ["ui up"]
+        "aliases": [
+          "ui up"
+        ]
       },
       "UI_Down": {
         "phrase": "ui panel down",
         "description": "UI Panel Down",
-        "aliases": ["ui down"]
+        "aliases": [
+          "ui down"
+        ]
       },
       "UI_Left": {
         "phrase": "ui panel left",
         "description": "UI Panel Left",
-        "aliases": ["ui left"]
+        "aliases": [
+          "ui left"
+        ]
       },
       "UI_Right": {
         "phrase": "ui panel right",
         "description": "UI Panel Right",
-        "aliases": ["ui right"]
+        "aliases": [
+          "ui right"
+        ]
       },
       "UI_Select": {
         "phrase": "ui panel select",
         "description": "UI Panel Select",
-        "aliases": ["ui select"]
+        "aliases": [
+          "ui select"
+        ]
       },
       "CycleNextPanel": {
         "phrase": "next panel tab",
         "description": "Next Panel Tab",
-        "aliases": ["cycle next panel", "tab right"]
+        "aliases": [
+          "cycle next panel",
+          "tab right"
+        ]
       },
       "CyclePreviousPanel": {
         "phrase": "previous panel tab",
         "description": "Previous Panel Tab",
-        "aliases": ["cycle previous panel", "tab left"]
+        "aliases": [
+          "cycle previous panel",
+          "tab left"
+        ]
       },
       "CycleNextPage": {
         "phrase": "next page",
         "description": "Next UI Page",
-        "aliases": ["cycle next page"]
+        "aliases": [
+          "cycle next page"
+        ]
       },
       "CyclePreviousPage": {
         "phrase": "previous page",
         "description": "Previous UI Page",
-        "aliases": ["cycle previous page"]
+        "aliases": [
+          "cycle previous page"
+        ]
       },
       "PrimaryFire": {
         "phrase": "primary fire",
@@ -496,31 +1234,42 @@
       "RecallDismissShip": {
         "phrase": "recall dismiss ship",
         "description": "Recall / Dismiss Ship",
-        "aliases": ["recall ship bind", "dismiss ship bind"]
+        "aliases": [
+          "recall ship bind",
+          "dismiss ship bind"
+        ]
       },
       "CamYawLeft": {
         "phrase": "galaxy cam yaw left",
         "description": "Galaxy Cam Yaw Left",
-        "aliases": ["cam yaw left"]
+        "aliases": [
+          "cam yaw left"
+        ]
       },
       "ToggleCargoScoop": {
         "phrase": "toggle cargo scoop",
         "description": "Toggle Cargo Scoop",
-        "aliases": ["cargo scoop"],
+        "aliases": [
+          "cargo scoop"
+        ],
         "variants": [
           {
             "phrase": "open cargo scoop",
             "description": "Open Cargo Scoop",
             "condition": "!state.cargo_scoop_open",
             "condition_skip_ack": "Cargo scoop is already open.",
-            "aliases": ["deploy cargo scoop"]
+            "aliases": [
+              "deploy cargo scoop"
+            ]
           },
           {
             "phrase": "close cargo scoop",
             "description": "Close Cargo Scoop",
             "condition": "state.cargo_scoop_open",
             "condition_skip_ack": "Cargo scoop is already closed.",
-            "aliases": ["retract cargo scoop"]
+            "aliases": [
+              "retract cargo scoop"
+            ]
           }
         ]
       },
@@ -535,14 +1284,19 @@
             "description": "Toggle Landing Gear",
             "condition": "!state.landing_gear_down",
             "condition_skip_ack": "Landing gear is already down.",
-            "aliases": ["deploy landing gear"]
+            "aliases": [
+              "deploy landing gear"
+            ]
           },
           {
             "phrase": "retract landing gear",
             "description": "Retract Landing Gear",
             "condition": "state.landing_gear_down",
             "condition_skip_ack": "Landing gear is already retracted.",
-            "aliases": ["raise landing gear", "landing gear up"]
+            "aliases": [
+              "raise landing gear",
+              "landing gear up"
+            ]
           }
         ]
       },
@@ -556,26 +1310,35 @@
             "phrase": "draw weapons",
             "description": "Toggle Hardpoints",
             "condition": "!state.hardpoints_deployed",
-            "aliases": ["deploy hardpoints"]
+            "aliases": [
+              "deploy hardpoints"
+            ]
           },
           {
             "phrase": "retract hardpoints",
             "description": "Retract Hardpoints",
             "condition": "state.hardpoints_deployed",
             "condition_skip_ack": "Hardpoints are already retracted.",
-            "aliases": ["stow weapons", "sheathe weapons"]
+            "aliases": [
+              "stow weapons",
+              "sheathe weapons"
+            ]
           }
         ]
       },
       "SelectTarget": {
         "phrase": "target ahead",
         "description": "Target Ahead",
-        "aliases": ["select target"]
+        "aliases": [
+          "select target"
+        ]
       },
       "CycleNextTarget": {
         "phrase": "next target",
         "description": "Target Next",
-        "aliases": ["cycle next target"]
+        "aliases": [
+          "cycle next target"
+        ]
       },
       "CyclePreviousTarget": {
         "phrase": "previous target",
@@ -584,12 +1347,16 @@
       "SelectHighestThreat": {
         "phrase": "target highest threat",
         "description": "Target Highest Threat",
-        "aliases": ["highest threat"]
+        "aliases": [
+          "highest threat"
+        ]
       },
       "CycleNextHostileTarget": {
         "phrase": "next hostile",
         "description": "Target Next Hostile",
-        "aliases": ["target next hostile"]
+        "aliases": [
+          "target next hostile"
+        ]
       },
       "CycleNextSubsystem": {
         "phrase": "next subsystem",
@@ -606,102 +1373,171 @@
       "HyperSuperCombination": {
         "phrase": "frame shift drive",
         "description": "Toggle Frame Shift Drive",
-        "aliases": ["engage fsd", "jump", "engage jump"]
+        "aliases": [
+          "engage fsd",
+          "engage frame shift drive",
+          "jump",
+          "engage jump",
+          "jump to next system",
+          "jump to the next system",
+          "jump to next sector",
+          "jump to the next sector",
+          "engage warp",
+          "engage warp drive"
+        ]
       },
       "Supercruise": {
         "phrase": "enter supercruise",
         "description": "Toggle Supercruise",
-        "aliases": ["supercruise", "engage supercruise"]
+        "aliases": [
+          "supercruise",
+          "engage supercruise"
+        ]
       },
       "Hyperspace": {
         "phrase": "hyperspace jump",
         "description": "Engage Hyperspace Jump",
-        "aliases": ["high wake"]
+        "aliases": [
+          "high wake"
+        ]
       },
       "TargetNextRouteSystem": {
         "phrase": "target next system in route",
         "description": "Target Next System in Route",
-        "aliases": ["next route system", "next jump"]
+        "aliases": [
+          "next route system",
+          "next jump"
+        ]
       },
       "GalaxyMapOpen": {
         "phrase": "open galaxy map",
         "description": "Open Galaxy Map",
-        "aliases": ["galaxy map"]
+        "aliases": [
+          "galaxy map"
+        ]
       },
       "SystemMapOpen": {
         "phrase": "open system map",
         "description": "Open System Map",
-        "aliases": ["system map"]
+        "aliases": [
+          "system map"
+        ]
       },
       "UI_Back": {
         "phrase": "close menu",
         "description": "UI Back / Close Map or Menu",
-        "aliases": ["ui back", "ui panel back", "close map", "close galaxy map", "close system map", "back", "exit menu", "escape"]
+        "aliases": [
+          "ui back",
+          "ui panel back",
+          "close map",
+          "close galaxy map",
+          "close system map",
+          "back",
+          "exit menu",
+          "escape"
+        ]
       },
       "ShipSpotLightToggle": {
         "phrase": "toggle ship lights",
         "description": "Toggle Ship Lights",
-        "aliases": ["ship lights", "lights", "headlights"]
+        "aliases": [
+          "ship lights",
+          "lights",
+          "headlights"
+        ]
       },
       "NightVisionToggle": {
         "phrase": "toggle night vision",
         "description": "Toggle Night Vision",
-        "aliases": ["night vision"]
+        "aliases": [
+          "night vision"
+        ]
       },
       "ToggleButtonUpInput": {
         "phrase": "silent running",
         "description": "Toggle Silent Running",
-        "aliases": ["toggle silent running", "engage silent running"]
+        "aliases": [
+          "toggle silent running",
+          "engage silent running"
+        ]
       },
       "OrbitLinesToggle": {
         "phrase": "toggle orbit lines",
         "description": "Toggle Orbit Lines",
-        "aliases": ["orbit lines"]
+        "aliases": [
+          "orbit lines"
+        ]
       },
       "PlayerHUDModeToggle": {
         "phrase": "switch hud mode",
         "description": "Toggle Combat / Analysis HUD Mode",
-        "aliases": ["analysis mode", "combat mode", "toggle hud mode"]
+        "aliases": [
+          "analysis mode",
+          "combat mode",
+          "toggle hud mode"
+        ]
       },
       "ExplorationFSSEnter": {
         "phrase": "open fss",
         "description": "Enter Full Spectrum System Scanner",
-        "aliases": ["fss", "open scanner"]
+        "aliases": [
+          "fss",
+          "open scanner"
+        ]
       },
       "UseBoostJuice": {
         "phrase": "boost",
         "description": "Engine Boost",
-        "aliases": ["afterburner", "engage boost"]
+        "aliases": [
+          "afterburner",
+          "engage boost"
+        ]
       },
       "SetSpeedZero": {
         "phrase": "all stop",
         "description": "Set Throttle to 0%",
-        "aliases": ["zero throttle", "stop engines", "cut throttle"]
+        "aliases": [
+          "zero throttle",
+          "stop engines",
+          "cut throttle"
+        ]
       },
       "SetSpeed25": {
         "phrase": "quarter impulse",
         "description": "Set Throttle to 25%",
-        "aliases": ["throttle 25"]
+        "aliases": [
+          "throttle 25"
+        ]
       },
       "SetSpeed50": {
         "phrase": "half impulse",
         "description": "Set Throttle to 50%",
-        "aliases": ["throttle 50"]
+        "aliases": [
+          "throttle 50"
+        ]
       },
       "SetSpeed75": {
         "phrase": "three quarter throttle",
         "description": "Set Throttle to 75%",
-        "aliases": ["throttle 75", "75 percent throttle"]
+        "aliases": [
+          "throttle 75",
+          "75 percent throttle"
+        ]
       },
       "SetSpeed100": {
         "phrase": "full throttle",
         "description": "Set Throttle to 100%",
-        "aliases": ["throttle 100", "full ahead"]
+        "aliases": [
+          "throttle 100",
+          "full ahead"
+        ]
       },
       "FocusLeftPanel": {
         "phrase": "left panel",
         "description": "Focus Navigation / Left Panel",
-        "aliases": ["navigation panel"]
+        "aliases": [
+          "navigation panel"
+        ]
       },
       "FocusCommsPanel": {
         "phrase": "comms panel",
@@ -714,7 +1550,10 @@
       "FocusRightPanel": {
         "phrase": "right panel",
         "description": "Focus Systems / Right Panel",
-        "aliases": ["systems panel", "internal panel"]
+        "aliases": [
+          "systems panel",
+          "internal panel"
+        ]
       }
     }
   },
@@ -724,13 +1563,19 @@
       "condition": "state.docked",
       "condition_skip_ack": "We are not currently docked at a station or carrier.",
       "ack": "Engaging launch sequence, Commander.",
-      "aliases": ["auto launch", "launch ship", "undock", "take off", "depart station"],
+      "aliases": [
+        "auto launch",
+        "launch ship",
+        "undock",
+        "take off",
+        "depart station"
+      ],
       "sync": true,
       "steps": [
         {
           "action": "ui_task",
-          "goal": "Select and activate Auto Launch (or Launch if Auto Launch is unavailable) on the station or carrier services menu to undock",
-          "preferred_input": "auto",
+          "goal": "On the station or carrier main menu, select and activate Auto Launch (or Launch if Auto Launch is unavailable) to undock. Use ONLY Arrow keys (Up/Down) and Space — NEVER press number keys (1/2/3/4) or W/A/S/D",
+          "preferred_input": "keyboard",
           "max_steps": 5,
           "abort_if_not_found": true
         }
@@ -741,7 +1586,11 @@
       "condition": "state.in_srv or state.on_foot",
       "condition_skip_ack": "You are already aboard your ship, Commander.",
       "ack": "Transmitting ship recall/dismiss signal.",
-      "aliases": ["dismiss ship", "call ship", "send ship away"],
+      "aliases": [
+        "dismiss ship",
+        "call ship",
+        "send ship away"
+      ],
       "sync": true,
       "steps": [
         {
@@ -753,11 +1602,15 @@
       ]
     },
     "deploy srv": {
-      "description": "Deploy SRV from the Role/Bottom panel when landed in main ship (uses synced UI/panel keybinds)",
-      "condition": "state.landed and state.in_main_ship",
-      "condition_skip_ack": "We need to be landed in our main ship to deploy the SRV.",
+      "description": "Deploy SRV from the Role/Bottom panel when landed in main ship (requires SRV Hangar)",
+      "condition": "state.landed and state.in_main_ship and state.has_srv_bay",
+      "condition_skip_ack": "We need an SRV Hangar installed and to be landed in our main ship to deploy the SRV.",
       "ack": "Deploying the SRV now, Commander.",
-      "aliases": ["launch srv", "get in srv", "board srv"],
+      "aliases": [
+        "launch srv",
+        "get in srv",
+        "board srv"
+      ],
       "sync": true,
       "steps": [
         {
@@ -774,7 +1627,11 @@
       "condition": "state.in_srv",
       "condition_skip_ack": "You are not currently in an SRV.",
       "ack": "Boarding the main ship from the SRV.",
-      "aliases": ["board ship", "dock srv", "embark"],
+      "aliases": [
+        "board ship",
+        "dock srv",
+        "embark"
+      ],
       "sync": true,
       "steps": [
         {
@@ -791,7 +1648,12 @@
       "condition": "(state.docked or state.landed) and state.in_main_ship",
       "condition_skip_ack": "We must be docked or landed before disembarking.",
       "ack": "Disembarking on foot from the ship.",
-      "aliases": ["disembark", "get out", "leave ship", "step outside"],
+      "aliases": [
+        "disembark",
+        "get out",
+        "leave ship",
+        "step outside"
+      ],
       "sync": true,
       "steps": [
         {
@@ -808,7 +1670,11 @@
       "condition": "state.in_srv",
       "condition_skip_ack": "You are not currently in an SRV.",
       "ack": "Disembarking on foot from the SRV.",
-      "aliases": ["disembark", "get out", "leave srv"],
+      "aliases": [
+        "disembark",
+        "get out",
+        "leave srv"
+      ],
       "sync": true,
       "steps": [
         {
@@ -821,11 +1687,16 @@
       ]
     },
     "engage supercruise assist": {
-      "description": "Engage Supercruise Assist on the currently locked destination via the Left Navigation panel (requires Supercruise + locked destination)",
-      "condition": "state.supercruise and state.destination_name",
-      "condition_skip_ack": "I'm afraid I can't do that, Dave — lock in a destination target while in supercruise first.",
+      "description": "Engage Supercruise Assist on the currently locked destination via the Left Navigation panel (requires Supercruise Assist module + Supercruise + locked destination)",
+      "condition": "state.supercruise and state.destination_name and state.has_supercruise_assist",
+      "condition_skip_ack": "Unable to engage Supercruise Assist — make sure a Supercruise Assist module is installed and you have a destination locked in supercruise.",
       "ack": "Engaging Supercruise Assist on your locked target.",
-      "aliases": ["supercruise assist", "engage super cruise assist", "activate supercruise assist", "turn on supercruise assist"],
+      "aliases": [
+        "supercruise assist",
+        "engage super cruise assist",
+        "activate supercruise assist",
+        "turn on supercruise assist"
+      ],
       "sync": true,
       "steps": [
         {
@@ -837,12 +1708,88 @@
         }
       ]
     },
+    "deploy nomad": {
+      "description": "Open the Bottom Role panel, select Nomad in the Fighter Bay, and deploy the Commander into it (requires Fighter Bay in normal space)",
+      "condition": "state.has_fighter_bay and state.in_main_ship and !state.docked and !state.supercruise",
+      "condition_skip_ack": "Captain, we don't have a Fighter Hangar installed on this ship (or we must be in normal space) to deploy Nomad.",
+      "ack": "Deploying Nomad now — transferring you to the cockpit, Commander.",
+      "aliases": [
+        "launch nomad",
+        "deploy the nomad",
+        "launch the nomad"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "ui_task",
+          "goal": "Open the Bottom Role panel (key 3), select the Fighter Bay / Nomad entry, and select Deploy (Commander pilots / Switch to Fighter). Use ONLY Arrow keys and Space",
+          "preferred_input": "keyboard",
+          "max_steps": 6,
+          "abort_if_not_found": true
+        }
+      ]
+    },
+    "deploy fighter": {
+      "description": "Open the Bottom Role panel, select the Ship-Launched Fighter (SLF), and deploy the Commander into it (requires Fighter Bay in normal space)",
+      "condition": "state.has_fighter_bay and state.in_main_ship and !state.docked and !state.supercruise",
+      "condition_skip_ack": "Commander, no Fighter Hangar is installed on this ship (or we must be in normal space) to deploy a fighter.",
+      "ack": "Launching Ship-Launched Fighter — transferring control to you, Commander.",
+      "aliases": [
+        "deploy slf",
+        "launch slf",
+        "launch fighter",
+        "switch to fighter",
+        "deploy the fighter"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "ui_task",
+          "goal": "Open the Bottom Role panel (key 3), select the Fighter Bay / SLF, and select Deploy (Commander pilots / Switch to Fighter, NOT NPC Crew). Use ONLY Arrow keys and Space",
+          "preferred_input": "keyboard",
+          "max_steps": 6,
+          "abort_if_not_found": true
+        }
+      ]
+    },
+    "deploy npc fighter": {
+      "description": "Open the Bottom Role panel, select the Ship-Launched Fighter (SLF), and deploy your hired NPC crew member ({npc_name}) into it",
+      "condition": "state.has_fighter_bay and state.in_main_ship and !state.docked and !state.supercruise",
+      "condition_skip_ack": "Commander, no Fighter Hangar is installed on this ship (or we must be in normal space) to deploy {npc_name}.",
+      "ack": "Deploying {npc_name} in the fighter now, Commander.",
+      "aliases": [
+        "deploy {npc_name}",
+        "launch {npc_name}",
+        "deploy {npc_name} into fighter",
+        "deploy {npc_name} in fighter",
+        "deploy {npc_name} into slf",
+        "deploy {npc_name} in slf",
+        "send {npc_name} out",
+        "launch npc fighter",
+        "deploy crew into fighter"
+      ],
+      "sync": true,
+      "steps": [
+        {
+          "action": "ui_task",
+          "goal": "Open the Bottom Role panel (key 3), select the Fighter Bay / SLF, and select Deploy Crew ({npc_name}) so the NPC crew member pilots the fighter (NOT Switch to Fighter). Use ONLY Arrow keys and Space",
+          "preferred_input": "keyboard",
+          "max_steps": 6,
+          "abort_if_not_found": true
+        }
+      ]
+    },
     "request docking": {
       "description": "Open the Left Panel, switch to Contacts, select the station/carrier, and request docking clearance (automatically zeros throttle at the end if Autodock Enabled is checked)",
       "condition": "!state.docked and !state.supercruise",
       "condition_skip_ack": "We need to be in normal space near a station or carrier (not docked or in supercruise) to request docking.",
       "ack": "Transmitting docking request now, Commander.",
-      "aliases": ["docking request", "ask for docking", "request landing clearance", "request docking clearance"],
+      "aliases": [
+        "docking request",
+        "ask for docking",
+        "request landing clearance",
+        "request docking clearance"
+      ],
       "sync": true,
       "steps": [
         {
@@ -927,7 +1874,10 @@
               "name": "{canonical_query}",
               "supply": {
                 "comparison": "<=>",
-                "value": [1, 999999999]
+                "value": [
+                  1,
+                  999999999
+                ]
               }
             }
           ],
@@ -980,8 +1930,12 @@
       "demand_field": "demand",
       "station_body_template": {
         "filters": {
-          "name": { "value": "{station_name}" },
-          "system_name": { "value": "{system_name}" }
+          "name": {
+            "value": "{station_name}"
+          },
+          "system_name": {
+            "value": "{system_name}"
+          }
         },
         "size": 3
       }
@@ -1000,23 +1954,32 @@
       "item_name_field": "commodity",
       "buy_price_field": "buy_price",
       "supply_field": "supply",
-      "exclude_station_types": ["Drake-Class Carrier", "Squadron Carrier"],
+      "exclude_station_types": [
+        "Drake-Class Carrier",
+        "Squadron Carrier"
+      ],
       "value_resolver": {
         "url": "https://spansh.co.uk/api/stations/field_values/market",
         "values_path": "values"
       },
       "body_template": {
         "filters": {
-          "has_market": { "value": true },
+          "has_market": {
+            "value": true
+          },
           "has_large_pad": {
             "$if": "telemetry.needs_large_pad",
-            "$value": { "value": true }
+            "$value": {
+              "value": true
+            }
           }
         },
         "reference_system": "{location}",
         "sort": [
           {
-            "distance": { "direction": "asc" }
+            "distance": {
+              "direction": "asc"
+            }
           }
         ],
         "size": 25
@@ -1186,7 +2149,8 @@
     "companion_files": [
       "NavRoute.json",
       "Cargo.json",
-      "Market.json"
+      "Market.json",
+      "ModulesInfo.json"
     ],
     "location_fields": {
       "system": "star_system",
@@ -1224,7 +2188,11 @@
       "cargo_items": [],
       "max_jump_range": null,
       "legal_status": "Clean",
-      "pips": [2.0, 2.0, 2.0],
+      "pips": [
+        2.0,
+        2.0,
+        2.0
+      ],
       "gui_focus": 0,
       "destination_name": null
     },
@@ -1251,33 +2219,150 @@
     ],
     "status_fields": {
       "fuel_main": "Fuel.FuelMain",
-      "pips": { "path": "Pips", "list_scale": 0.5 },
+      "pips": {
+        "path": "Pips",
+        "list_scale": 0.5
+      },
       "gui_focus": "GuiFocus",
-      "destination_name": { "path": "Destination.Name", "allow_none": true }
+      "destination_name": {
+        "path": "Destination.Name",
+        "allow_none": true
+      }
     },
     "computed_ratios": {
-      "fuel_pct": { "numerator": "fuel_main", "denominator": "fuel_capacity", "scale": 100.0 }
+      "fuel_pct": {
+        "numerator": "fuel_main",
+        "denominator": "fuel_capacity",
+        "scale": 100.0
+      }
     },
     "threshold_events": [
-      { "event": "FuelLevel", "state_field": "fuel_pct", "below": 25 }
+      {
+        "event": "FuelLevel",
+        "state_field": "fuel_pct",
+        "below": 25
+      }
     ],
     "companion_extractors": [
       {
         "file": "NavRoute.json",
         "fields": {
-          "route_destination": { "path": "Route.-1.StarSystem" },
-          "route_jumps": { "list_len_minus_1": "Route" }
+          "route_destination": {
+            "path": "Route.-1.StarSystem"
+          },
+          "route_jumps": {
+            "list_len_minus_1": "Route"
+          }
+        }
+      },
+      {
+        "file": "ModulesInfo.json",
+        "fields": {
+          "ship_modules": {
+            "list_map": "Modules",
+            "limit": 60,
+            "fields": {
+              "slot": "Slot",
+              "item": "Item",
+              "power": "Power"
+            }
+          },
+          "has_fuel_scoop": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "fuelscoop"
+            ]
+          },
+          "has_fighter_bay": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "fighterbay"
+            ]
+          },
+          "has_srv_bay": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "buggybay"
+            ]
+          },
+          "has_supercruise_assist": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "supercruiseassist"
+            ]
+          },
+          "has_autodock": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "dockingcomputer"
+            ]
+          },
+          "has_heatsink": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "heatsinklauncher"
+            ]
+          },
+          "has_chaff": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "chafflauncher"
+            ]
+          },
+          "has_ecm": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "electroniccountermeasure"
+            ]
+          },
+          "has_point_defence": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "plasmapointdefence",
+              "pointdefence"
+            ]
+          },
+          "has_dss": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "detailedsurfacescanner"
+            ]
+          },
+          "has_collector_limpets": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "dronecontrol_collection",
+              "multilimpetcontroller"
+            ]
+          }
         }
       },
       {
         "file": "Cargo.json",
         "fields": {
-          "cargo_count": { "path": "Count", "cast": "int" },
+          "cargo_count": {
+            "path": "Count",
+            "cast": "int"
+          },
           "cargo_items": {
             "list_map": "Inventory",
             "limit": 50,
             "fields": {
-              "name": ["Name_Localised", "Name"],
+              "name": [
+                "Name_Localised",
+                "Name"
+              ],
               "count": "Count"
             }
           }
@@ -1289,7 +2374,10 @@
           "station_field": "StationName",
           "system_field": "StarSystem",
           "items_field": "Items",
-          "name_fields": ["Name_Localised", "Name"],
+          "name_fields": [
+            "Name_Localised",
+            "Name"
+          ],
           "buy_price_field": "BuyPrice",
           "stock_field": "Stock",
           "output_state": "station_project_matches"
@@ -1298,48 +2386,134 @@
     ],
     "event_handlers": [
       {
-        "events": ["Location", "FSDJump", "CarrierJump"],
+        "events": [
+          "CrewAssign",
+          "CrewHire"
+        ],
         "set_state": {
-          "star_system": "StarSystem",
-          "body": "Body",
-          "docked": { "path": "Docked", "default": false },
-          "station": { "path": "StationName", "default": null, "allow_none": true },
-          "star_pos": { "path": "StarPos", "require_len": 3 },
-          "controlling_power": { "path": "ControllingPower", "default": null, "allow_none": true },
-          "powerplay_state": { "path": "PowerplayState", "default": null, "allow_none": true },
-          "powers": { "path": "Powers", "default": [] },
-          "system_faction": { "path": ["SystemFaction.Name", "SystemFaction"], "default": null, "allow_none": true },
-          "system_allegiance": { "path": "SystemAllegiance", "default": null, "allow_none": true },
-          "system_security": { "path": ["SystemSecurity_Localised", "SystemSecurity"], "default": null, "allow_none": true }
+          "crew_name": {
+            "path": "Name",
+            "default": "",
+            "allow_none": true
+          }
         }
       },
       {
-        "events": ["Docked"],
-        "constants": { "docked": true },
+        "events": [
+          "Location",
+          "FSDJump",
+          "CarrierJump"
+        ],
+        "set_state": {
+          "star_system": "StarSystem",
+          "body": "Body",
+          "docked": {
+            "path": "Docked",
+            "default": false
+          },
+          "station": {
+            "path": "StationName",
+            "default": null,
+            "allow_none": true
+          },
+          "star_pos": {
+            "path": "StarPos",
+            "require_len": 3
+          },
+          "controlling_power": {
+            "path": "ControllingPower",
+            "default": null,
+            "allow_none": true
+          },
+          "powerplay_state": {
+            "path": "PowerplayState",
+            "default": null,
+            "allow_none": true
+          },
+          "powers": {
+            "path": "Powers",
+            "default": []
+          },
+          "system_faction": {
+            "path": [
+              "SystemFaction.Name",
+              "SystemFaction"
+            ],
+            "default": null,
+            "allow_none": true
+          },
+          "system_allegiance": {
+            "path": "SystemAllegiance",
+            "default": null,
+            "allow_none": true
+          },
+          "system_security": {
+            "path": [
+              "SystemSecurity_Localised",
+              "SystemSecurity"
+            ],
+            "default": null,
+            "allow_none": true
+          }
+        }
+      },
+      {
+        "events": [
+          "Docked"
+        ],
+        "constants": {
+          "docked": true
+        },
         "set_state": {
           "station": "StationName",
           "star_system": "StarSystem"
         }
       },
       {
-        "events": ["Undocked"],
-        "constants": { "docked": false },
-        "clear_state": ["station"]
+        "events": [
+          "Undocked"
+        ],
+        "constants": {
+          "docked": false
+        },
+        "clear_state": [
+          "station"
+        ]
       },
       {
-        "events": ["SupercruiseEntry"],
-        "constants": { "supercruise": true }
+        "events": [
+          "SupercruiseEntry"
+        ],
+        "constants": {
+          "supercruise": true
+        }
       },
       {
-        "events": ["SupercruiseExit"],
-        "constants": { "supercruise": false },
-        "set_state": { "body": "Body" }
-      },
-      {
-        "events": ["StartJump"],
+        "events": [
+          "SupercruiseExit"
+        ],
+        "constants": {
+          "supercruise": false
+        },
         "set_state": {
-          "next_star_system": { "path": "StarSystem", "default": "", "allow_none": true },
-          "next_star_class": { "path": "StarClass", "default": "", "allow_none": true }
+          "body": "Body"
+        }
+      },
+      {
+        "events": [
+          "StartJump"
+        ],
+        "set_state": {
+          "next_star_system": {
+            "path": "StarSystem",
+            "default": "",
+            "allow_none": true
+          },
+          "next_star_class": {
+            "path": "StarClass",
+            "default": "",
+            "allow_none": true
+          }
         },
         "derived_rules": [
           {
@@ -1348,7 +2522,15 @@
             "default": "NOT scoopable",
             "cases": [
               {
-                "in": ["k", "g", "b", "f", "o", "a", "m"],
+                "in": [
+                  "k",
+                  "g",
+                  "b",
+                  "f",
+                  "o",
+                  "a",
+                  "m"
+                ],
                 "value": "Scoopable (KGBFOAM)"
               }
             ]
@@ -1356,11 +2538,16 @@
         ]
       },
       {
-        "events": ["Loadout"],
+        "events": [
+          "Loadout"
+        ],
         "set_state": {
           "ship_type": "Ship",
           "ship_name": "ShipName",
-          "hull_health": { "path": "HullHealth", "default": 1.0 },
+          "hull_health": {
+            "path": "HullHealth",
+            "default": 1.0
+          },
           "cargo_capacity": "CargoCapacity",
           "max_jump_range": "MaxJumpRange",
           "fuel_capacity": "FuelCapacity.Main"
@@ -1370,15 +2557,58 @@
             "source_state": "ship_type",
             "target_state": "ship_pad_size",
             "default": "M",
-            "bool_equals_state": { "needs_large_pad": "L" },
+            "bool_equals_state": {
+              "needs_large_pad": "L"
+            },
             "cases": [
               {
-                "in": ["anaconda", "belugaliner", "cutter", "empire_trader", "federation_corvette", "federation_dropship_mkii", "independant_trader", "orca", "panthermkii", "type7", "type9", "type9_military"],
-                "contains_any": ["anaconda", "corvette", "cutter", "beluga", "type7", "type9", "type10", "orca", "clipper", "panther"],
+                "in": [
+                  "anaconda",
+                  "belugaliner",
+                  "cutter",
+                  "empire_trader",
+                  "federation_corvette",
+                  "federation_dropship_mkii",
+                  "independant_trader",
+                  "orca",
+                  "panthermkii",
+                  "type7",
+                  "type9",
+                  "type9_military"
+                ],
+                "contains_any": [
+                  "anaconda",
+                  "corvette",
+                  "cutter",
+                  "beluga",
+                  "type7",
+                  "type9",
+                  "type10",
+                  "orca",
+                  "clipper",
+                  "panther"
+                ],
                 "value": "L"
               },
               {
-                "in": ["adder", "cobra_mkiii", "cobramkiii", "cobramkiv", "cobramkv", "diamondback", "diamondbackxl", "dolphin", "eagle", "empire_courier", "empire_eagle", "hauler", "sidewinder", "viper", "viper_mkiv", "vulture"],
+                "in": [
+                  "adder",
+                  "cobra_mkiii",
+                  "cobramkiii",
+                  "cobramkiv",
+                  "cobramkv",
+                  "diamondback",
+                  "diamondbackxl",
+                  "dolphin",
+                  "eagle",
+                  "empire_courier",
+                  "empire_eagle",
+                  "hauler",
+                  "sidewinder",
+                  "viper",
+                  "viper_mkiv",
+                  "vulture"
+                ],
                 "value": "S"
               }
             ]
@@ -1386,37 +2616,73 @@
         ]
       },
       {
-        "events": ["ShieldState"],
-        "set_state": { "shields_up": { "path": "ShieldsUp", "default": true } },
-        "set_flags": { "shields_up": "ShieldsUp" }
+        "events": [
+          "ShieldState"
+        ],
+        "set_state": {
+          "shields_up": {
+            "path": "ShieldsUp",
+            "default": true
+          }
+        },
+        "set_flags": {
+          "shields_up": "ShieldsUp"
+        }
       },
       {
-        "events": ["Cargo"],
-        "set_state": { "cargo_count": { "path": "Count", "default": 0 } }
+        "events": [
+          "Cargo"
+        ],
+        "set_state": {
+          "cargo_count": {
+            "path": "Count",
+            "default": 0
+          }
+        }
       }
     ],
     "poi_trackers": [
       {
         "id": "fleet_carrier",
-        "events": ["CarrierJump", "CarrierLocation", "CarrierStats"],
+        "events": [
+          "CarrierJump",
+          "CarrierLocation",
+          "CarrierStats"
+        ],
         "entity_id_field": "CarrierID",
         "name_field": "Name",
         "callsign_field": "Callsign",
         "system_field": "StarSystem",
         "body_field": "Body",
-        "aliases": ["my carrier", "our carrier", "fleet carrier", "my fleet carrier", "our fleet carrier"]
+        "aliases": [
+          "my carrier",
+          "our carrier",
+          "fleet carrier",
+          "my fleet carrier",
+          "our fleet carrier"
+        ]
       },
       {
         "id": "fleet_carrier",
-        "events": ["Docked", "Location", "Undocked"],
-        "match_equals": { "StationType": "FleetCarrier" },
+        "events": [
+          "Docked",
+          "Location",
+          "Undocked"
+        ],
+        "match_equals": {
+          "StationType": "FleetCarrier"
+        },
         "match_entity_id_field": "MarketID",
         "callsign_field": "StationName"
       },
       {
         "id": "fleet_carrier",
-        "events": ["FSSSignalDiscovered"],
-        "match_equals": { "SignalType": "FleetCarrier" },
+        "events": [
+          "FSSSignalDiscovered"
+        ],
+        "match_equals": {
+          "SignalType": "FleetCarrier"
+        },
         "match_contains_callsign_field": "SignalName",
         "name_field": "SignalName",
         "strip_callsign_from_name": true
@@ -1424,13 +2690,25 @@
       {
         "id": "construction_site",
         "key_by_entity_id": true,
-        "events": ["Location", "Docked", "Undocked", "DockingRequested", "DockingGranted"],
+        "events": [
+          "Location",
+          "Docked",
+          "Undocked",
+          "DockingRequested",
+          "DockingGranted"
+        ],
         "match_in": {
-          "StationType": ["SpaceConstructionDepot", "PlanetaryConstructionDepot"]
+          "StationType": [
+            "SpaceConstructionDepot",
+            "PlanetaryConstructionDepot"
+          ]
         },
         "entity_id_field": "MarketID",
         "name_field": "StationName",
-        "strip_prefixes": ["Orbital Construction Site: ", "Planetary Construction Site: "],
+        "strip_prefixes": [
+          "Orbital Construction Site: ",
+          "Planetary Construction Site: "
+        ],
         "system_field": "StarSystem",
         "body_field": "Body",
         "aliases": [
@@ -1450,8 +2728,12 @@
         "id": "active_construction",
         "key_by_entity_id": true,
         "label": "Construction Project",
-        "snapshot_events": ["ColonisationConstructionDepot"],
-        "contribution_events": ["ColonisationContribution"],
+        "snapshot_events": [
+          "ColonisationConstructionDepot"
+        ],
+        "contribution_events": [
+          "ColonisationContribution"
+        ],
         "entity_id_field": "MarketID",
         "name_state_fallback": "station",
         "system_state_fallback": "star_system",
@@ -1459,59 +2741,147 @@
         "complete_field": "ConstructionComplete",
         "failed_field": "ConstructionFailed",
         "resources_field": "ResourcesRequired",
-        "resource_name_fields": ["Name_Localised", "Name"],
+        "resource_name_fields": [
+          "Name_Localised",
+          "Name"
+        ],
         "required_field": "RequiredAmount",
         "provided_field": "ProvidedAmount",
         "contributions_field": "Contributions",
-        "contribution_name_fields": ["Name_Localised", "Name"],
+        "contribution_name_fields": [
+          "Name_Localised",
+          "Name"
+        ],
         "contribution_amount_field": "Amount",
         "sync_to_scratchpad": true
       }
     ],
     "milestone_rules": [
       {
-        "events": ["MissionAccepted"],
+        "events": [
+          "MissionAccepted"
+        ],
         "category": "mission",
-        "fields": { "m_name": ["Name_Localised", "Name"], "dest_sys": "DestinationSystem", "dest_stn": "DestinationStation" },
+        "fields": {
+          "m_name": [
+            "Name_Localised",
+            "Name"
+          ],
+          "dest_sys": "DestinationSystem",
+          "dest_stn": "DestinationStation"
+        },
         "template": "Accepted mission: {m_name} | Target: {dest_sys} ({dest_stn})"
       },
       {
-        "events": ["MissionCompleted"],
+        "events": [
+          "MissionCompleted"
+        ],
         "category": "mission",
-        "fields": { "m_name": ["Name_Localised", "Name"] },
+        "fields": {
+          "m_name": [
+            "Name_Localised",
+            "Name"
+          ]
+        },
         "template": "Completed mission: {m_name}"
       },
       {
-        "events": ["CodexEntry", "FSSSignalDiscovered"],
+        "events": [
+          "CodexEntry",
+          "FSSSignalDiscovered"
+        ],
         "category": "discovery",
-        "fields": { "disc_name": ["Name_Localised", "SignalName_Localised", "SignalName", "Name"] },
+        "fields": {
+          "disc_name": [
+            "Name_Localised",
+            "SignalName_Localised",
+            "SignalName",
+            "Name"
+          ]
+        },
         "require_field": "disc_name",
         "template": "Discovery recorded: {disc_name} in system {star_system}"
       },
       {
-        "events": ["EngineerCraft"],
+        "events": [
+          "EngineerCraft"
+        ],
         "category": "intel",
         "template": "Engineering upgrade: {BlueprintName} (Grade {Level}) on {Slot}"
       },
       {
-        "events": ["Interdicted", "EscapeInterdiction"],
+        "events": [
+          "Interdicted",
+          "EscapeInterdiction"
+        ],
         "category": "warning",
         "template": "Interdiction event involving {Interdictor}"
       }
     ],
     "summary_config": {
       "status_phases": [
-        { "when_state": "docked", "require_state": "station", "template": "Docked at {station}" },
-        { "when_flag": "landed", "require_state": "body", "template": "Landed on {body}" },
-        { "when_state": "supercruise", "template": "in Supercruise" },
-        { "template": "in Normal Space" }
+        {
+          "when_state": "docked",
+          "require_state": "station",
+          "template": "Docked at {station}"
+        },
+        {
+          "when_flag": "landed",
+          "require_state": "body",
+          "template": "Landed on {body}"
+        },
+        {
+          "when_state": "supercruise",
+          "template": "in Supercruise"
+        },
+        {
+          "template": "in Normal Space"
+        }
       ],
       "flag_labels": {
-        "landing_gear_down": { "label": "Gear", "on": "DOWN", "off": "UP" },
-        "hardpoints_deployed": { "label": "Hardpoints", "on": "DEPLOYED", "off": "RETRACTED" },
-        "cargo_scoop_open": { "label": "Cargo Scoop", "on": "OPEN", "off": "CLOSED" }
-      }
+        "landing_gear_down": {
+          "label": "Gear",
+          "on": "DOWN",
+          "off": "UP"
+        },
+        "hardpoints_deployed": {
+          "label": "Hardpoints",
+          "on": "DEPLOYED",
+          "off": "RETRACTED",
+          "suppress_on_when_any": [
+            "supercruise",
+            "docked",
+            "hud_analysis_mode"
+          ]
+        },
+        "cargo_scoop_open": {
+          "label": "Cargo Scoop",
+          "on": "OPEN",
+          "off": "CLOSED"
+        }
+      },
+      "capability_labels": {
+        "has_fuel_scoop": "Fuel Scoop",
+        "has_fighter_bay": "Fighter Bay (SLF)",
+        "has_srv_bay": "SRV Hangar",
+        "has_supercruise_assist": "Supercruise Assist",
+        "has_autodock": "Docking Computer",
+        "has_heatsink": "Heatsink",
+        "has_chaff": "Chaff",
+        "has_ecm": "ECM",
+        "has_point_defence": "Point Defence",
+        "has_dss": "Surface Scanner",
+        "has_collector_limpets": "Collector Limpets",
+        "has_weapons": "Weapons"
+      },
+      "telemetry_notes": "Hull % updates in 20% steps (80/60/40/20%); 100% means 81-100%, so trust the Commander if they report a minor hull scrape."
     },
+    "flag_events": [
+      {
+        "flag": "fsd_charging",
+        "on_true": "FSDCharging"
+      }
+    ],
     "bitmask_mappings": {
       "Flags": {
         "docked": 1,
@@ -1566,20 +2936,65 @@
       }
     },
     "state_rules": [
-      { "flag": "shields_up", "when": false, "state": "shields_offline", "require_flag": "in_main_ship", "default_if_missing": true },
-      { "flag": "overheating", "when": true, "state": "overheating" },
-      { "flag": "low_fuel", "when": true, "state": "low_fuel" },
-      { "flag": "fsd_mass_locked", "when": true, "state": "mass_locked" },
-      { "flag": "is_in_danger", "when": true, "state": "in_combat" },
-      { "flag": "being_interdicted", "when": true, "state": "being_interdicted" },
-      { "flag": "low_oxygen", "when": true, "state": "low_oxygen" },
-      { "flag": "low_health", "when": true, "state": "on_foot_low_health" }
+      {
+        "flag": "shields_up",
+        "when": false,
+        "state": "shields_offline",
+        "require_flag": "in_main_ship",
+        "default_if_missing": true
+      },
+      {
+        "flag": "overheating",
+        "when": true,
+        "state": "overheating"
+      },
+      {
+        "flag": "low_fuel",
+        "when": true,
+        "state": "low_fuel"
+      },
+      {
+        "flag": "fsd_mass_locked",
+        "when": true,
+        "state": "mass_locked"
+      },
+      {
+        "flag": "is_in_danger",
+        "when": true,
+        "state": "in_combat"
+      },
+      {
+        "flag": "being_interdicted",
+        "when": true,
+        "state": "being_interdicted"
+      },
+      {
+        "flag": "low_oxygen",
+        "when": true,
+        "state": "low_oxygen"
+      },
+      {
+        "flag": "low_health",
+        "when": true,
+        "state": "on_foot_low_health"
+      }
     ],
     "vital_mappings": {
-      "shield_pct": { "from_flag": "shields_up" },
-      "hull_pct": { "path": "HullHealth", "scale_if_gt_1": 100.0 },
-      "health_pct": { "path": "Health", "scale_if_gt_1": 100.0 },
-      "oxygen_pct": { "path": "Oxygen", "scale_if_gt_1": 100.0 }
+      "shield_pct": {
+        "from_flag": "shields_up"
+      },
+      "hull_pct": {
+        "path": "HullHealth",
+        "scale_if_gt_1": 100.0
+      },
+      "health_pct": {
+        "path": "Health",
+        "scale_if_gt_1": 100.0
+      },
+      "oxygen_pct": {
+        "path": "Oxygen",
+        "scale_if_gt_1": 100.0
+      }
     },
     "resource_mappings": {
       "fuel_tons": "Fuel.FuelMain",
@@ -1621,5 +3036,28 @@
         "prompt": "Co-pilot alert: Frame Shift Drive is mass locked. Mention briefly."
       }
     }
+  },
+  "ui_capabilities": {
+    "economy_mode": true,
+    "multiple_main_characters": true,
+    "chat_window": [
+      "player",
+      "squadron",
+      "local",
+      "system",
+      "npc",
+      "translate"
+    ],
+    "target_scan": {
+      "enabled": true,
+      "label": "Ship Scan",
+      "icon": "🎯",
+      "tooltip": "Comment on scanned NPC or player ships (name, ship type, wanted status, bounty, shields/hull)."
+    }
+  },
+  "news_feed": {
+    "label": "GalNet News",
+    "format": "drupal_jsonapi",
+    "url": "https://cms.zaonce.net/en-GB/jsonapi/node/galnet_article?sort=-published_at&page[limit]=8"
   }
 }

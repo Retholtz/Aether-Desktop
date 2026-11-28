@@ -90,11 +90,38 @@ def get_user_modules_dir() -> str:
     return path
 
 
+def _load_module_entry(fpath: str, mod_dir_path: str) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """Loads a single module JSON file and attaches folder metadata + optional custom panel HTML path."""
+    with open(fpath, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        return None
+    base_name = os.path.splitext(os.path.basename(fpath))[0].replace(".aethermodule", "")
+    folder_name = os.path.basename(mod_dir_path) if base_name in ("module", "manifest") else base_name
+    mod_id = _normalize_id(data.get("module_id") or folder_name)
+    if not mod_id:
+        return None
+    data["_source_path"] = fpath
+    data["_module_dir"] = mod_dir_path
+    data["module_id"] = mod_id
+    # Discover optional per-game custom UI panel (`panel.html` or `index.html`) inside the game's folder
+    if base_name in ("module", "manifest"):
+        for panel_name in ("panel.html", "index.html"):
+            p_cand = os.path.join(mod_dir_path, panel_name)
+            if os.path.isfile(p_cand):
+                data["_panel_html_path"] = p_cand
+                break
+    return mod_id, data
+
+
 def load_all_game_modules(extra_dirs: Optional[List[str]] = None) -> Dict[str, Dict[str, Any]]:
     """
-    Loads all `*.aethermodule.json` and `*.json` module definitions, indexing them
-    by `module_id` and every alias listed in `game_ids`.
-    Later directories (e.g. user-writable overrides) take precedence over bundled defaults.
+    Loads all game modules from:
+    1. Legacy flat `*.aethermodule.json` / `*.json` files in each module directory, AND
+    2. Per-game folder packages `<dir>/<game_id>/module.json` (with optional `panel.html` / `index.html`).
+    Indexes them by `module_id` and every alias listed in `game_ids`.
+    Folder packages take precedence over legacy flat files within the same root, and later directories
+    (e.g. user-writable `data/game_modules/`) take precedence over bundled defaults (`assets/game_modules/`).
     """
     modules_by_key: Dict[str, Dict[str, Any]] = {}
     search_dirs = list(get_game_modules_dirs())
@@ -103,31 +130,103 @@ def load_all_game_modules(extra_dirs: Optional[List[str]] = None) -> Dict[str, D
             if d and os.path.isdir(d) and os.path.normpath(d) not in search_dirs:
                 search_dirs.append(os.path.normpath(d))
 
+    def _register(fpath: str, mdir: str):
+        try:
+            loaded = _load_module_entry(fpath, mdir)
+            if not loaded:
+                return
+            mod_id, data = loaded
+            modules_by_key[mod_id] = data
+            for alias in data.get("game_ids") or []:
+                norm_alias = _normalize_id(str(alias))
+                if norm_alias:
+                    modules_by_key[norm_alias] = data
+        except Exception as e:
+            logger.warning("Failed loading game module %s: %s", fpath, e)
+
     for mod_dir in search_dirs:
-        pattern = os.path.join(mod_dir, "*.json")
-        for fpath in sorted(glob.glob(pattern)):
-            try:
-                with open(fpath, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if not isinstance(data, dict):
-                    continue
-                mod_id = _normalize_id(
-                    data.get("module_id")
-                    or os.path.splitext(os.path.basename(fpath))[0].replace(".aethermodule", "")
-                )
-                if not mod_id:
-                    continue
-                data["_source_path"] = fpath
-                data["module_id"] = mod_id
-                modules_by_key[mod_id] = data
-                for alias in data.get("game_ids") or []:
-                    norm_alias = _normalize_id(str(alias))
-                    if norm_alias:
-                        modules_by_key[norm_alias] = data
-            except Exception as e:
-                logger.warning("Failed loading game module %s: %s", fpath, e)
+        # 1) Legacy flat JSON files
+        for fpath in sorted(glob.glob(os.path.join(mod_dir, "*.json"))):
+            _register(fpath, mod_dir)
+        # 2) Per-game folders: <mod_dir>/<game_folder>/module.json (or <game_folder>/*.aethermodule.json)
+        try:
+            subdirs = sorted(
+                os.path.join(mod_dir, entry)
+                for entry in os.listdir(mod_dir)
+                if os.path.isdir(os.path.join(mod_dir, entry)) and not entry.startswith((".", "_"))
+            )
+        except Exception:
+            subdirs = []
+        for sdir in subdirs:
+            mod_json = os.path.join(sdir, "module.json")
+            if os.path.isfile(mod_json):
+                _register(mod_json, sdir)
+            else:
+                for fpath in sorted(glob.glob(os.path.join(sdir, "*.aethermodule.json"))):
+                    _register(fpath, sdir)
 
     return modules_by_key
+
+
+def get_game_ui_capabilities(
+    game_id: str,
+    profile: Optional[Dict[str, Any]] = None,
+    extra_dirs: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Returns declarative UI capabilities + optional custom panel HTML for `game_id` so game-specific
+    features (such as In-Game Chat Window channels or Ship Scan) never bleed into unrelated games.
+    """
+    mod = get_module_for_game(game_id, profile=profile, extra_dirs=extra_dirs) or {}
+    raw_caps = mod.get("ui_capabilities") if isinstance(mod.get("ui_capabilities"), dict) else {}
+
+    # Safe minimal defaults for generic/single-player games: no chat window, no ship scan unless declared
+    chat_channels = raw_caps.get("chat_window")
+    if not isinstance(chat_channels, list):
+        chat_channels = []
+    chat_channels = [str(c).strip().lower() for c in chat_channels if str(c).strip()]
+
+    raw_scan = raw_caps.get("target_scan", False)
+    if isinstance(raw_scan, dict):
+        target_scan = {
+            "enabled": bool(raw_scan.get("enabled", True)),
+            "label": str(raw_scan.get("label") or "Target Scan").strip(),
+            "icon": str(raw_scan.get("icon") or "🎯").strip(),
+            "tooltip": str(raw_scan.get("tooltip") or "Comment on scanned NPC or player targets.").strip(),
+        }
+    elif raw_scan:
+        target_scan = {
+            "enabled": True,
+            "label": "Target Scan",
+            "icon": "🎯",
+            "tooltip": "Comment on scanned NPC or player targets.",
+        }
+    else:
+        target_scan = {"enabled": False, "label": "Target Scan", "icon": "🎯", "tooltip": ""}
+
+    raw_news = mod.get("news_feed") if isinstance(mod.get("news_feed"), dict) else {}
+    news_enabled = bool(raw_news.get("url"))
+    news_label = str(raw_news.get("label") or "Game News").strip()
+
+    custom_panel_html = ""
+    panel_path = mod.get("_panel_html_path")
+    if panel_path and os.path.isfile(panel_path):
+        try:
+            with open(panel_path, "r", encoding="utf-8") as f:
+                custom_panel_html = f.read()
+        except Exception as e:
+            logger.warning("Failed reading custom panel HTML %s: %s", panel_path, e)
+
+    return {
+        "module_id": mod.get("module_id") or "",
+        "module_dir": mod.get("_module_dir") or "",
+        "chat_window": chat_channels,
+        "target_scan": target_scan,
+        "news_feed": {"enabled": news_enabled, "label": news_label},
+        "economy_mode": bool(raw_caps.get("economy_mode", True)),
+        "multiple_main_characters": bool(raw_caps.get("multiple_main_characters", True)),
+        "custom_panel_html": custom_panel_html,
+    }
 
 
 def list_unique_game_modules(extra_dirs: Optional[List[str]] = None) -> List[Dict[str, Any]]:
@@ -539,6 +638,10 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
         sanitized["extension"] = clean_ext
     if raw_data.get("steam_appid"):
         sanitized["steam_appid"] = raw_data["steam_appid"]
+    if isinstance(raw_data.get("ui_capabilities"), dict):
+        sanitized["ui_capabilities"] = dict(raw_data["ui_capabilities"])
+    if isinstance(raw_data.get("news_feed"), dict) and raw_data["news_feed"].get("url"):
+        sanitized["news_feed"] = dict(raw_data["news_feed"])
 
     return True, sanitized, "OK"
 

@@ -37,7 +37,6 @@ class GameEngine:
 
     CORE_GAME_TOOL_NAMES: Set[str] = {
         "get_current_game_telemetry",
-        "get_current_game_status",
         "trigger_game_action",
         "toggle_game_mode",
         "query_game_intel",
@@ -50,15 +49,10 @@ class GameEngine:
         "route_to_map_bookmark",
         "remember_game_poi",
         "inspect_screen_context",
-        "calibrate_hud_bars",
         "click_game_ui_element",
         "complete_game_ui_task",
         "run_game_key_sequence",
         "save_game_macro",
-        "list_game_macros",
-        "delete_game_macro",
-        "save_game_trigger",
-        "list_game_triggers",
         "launch_game_companion_app",
         "launch_application",
         "navigate_browser",
@@ -318,6 +312,43 @@ class GameEngine:
                     skip_llm=True
                 )
 
+        # 0b. Instant $0.00 Verbal Action-Confirmation Level Switch ("silent/succinct/verbose confirmations")
+        if self.manager and hasattr(self.manager, "set_confirmation_level"):
+            clean_conf = re.sub(r"[^\w\s]", "", clean_voice_cmd).strip()
+            if clean_conf.startswith(agent_name.lower() + " "):
+                clean_conf = clean_conf[len(agent_name) + 1:].strip()
+            conf_match = re.match(
+                r"^(?:set\s+|switch\s+to\s+|turn\s+on\s+|enable\s+|use\s+)?(?:confirmations?\s+(?:to\s+)?|action\s+confirmations?\s+(?:to\s+)?)?"
+                r"(silent|quiet|mute|muted|succinct|brief|short|terse|verbose|full|normal|detailed)"
+                r"(?:\s+(?:action\s+)?confirmations?|\s+mode)?$",
+                clean_conf,
+            )
+            if conf_match and ("confirmation" in clean_conf or any(clean_conf.startswith(p) for p in ("set ", "switch to ", "enable ", "turn on "))):
+                raw_lvl = conf_match.group(1)
+                if raw_lvl in ("silent", "quiet", "mute", "muted"):
+                    new_lvl = "silent"
+                elif raw_lvl in ("succinct", "brief", "short", "terse"):
+                    new_lvl = "succinct"
+                else:
+                    new_lvl = "verbose"
+                active_gid = self.manager.data.get("active_profile", "")
+                self.manager.set_confirmation_level(active_gid, new_lvl)
+                if callable(self.on_notify):
+                    try:
+                        self.on_notify("confirmation_level_changed", {"game_id": active_gid, "level": new_lvl})
+                    except Exception:
+                        pass
+                label = new_lvl.title()
+                return GameInterceptionResult(
+                    handled=True,
+                    action_type="confirmation_level_toggle",
+                    user_message=f"🎛️ Action Confirmations set to: {label}",
+                    tts_message=f"{label} confirmations.",
+                    requires_context_reset=False,
+                    skip_llm=True,
+                    details={"level": new_lvl},
+                )
+
         # 1. Mode Toggle: Disable Game Mode (ignore questions like "why did you exit game mode" or "re-enable")
         if (
             not re.search(r'\b(why\s+did\s+(you|it|we)|re-?enable)\b', clean_voice_cmd)
@@ -451,15 +482,38 @@ class GameEngine:
             if clean_macro.startswith(agent_name.lower()):
                 clean_macro = clean_macro[len(agent_name):].strip().lstrip(",. ")
 
-            macro_res = self.manager.trigger_action(clean_macro)
+            vis_cli = None
+            fast_model = "gemini-3.8-flash"
+            if self.engine is not None:
+                vis_cli = getattr(self.engine, "client", None) or getattr(self.engine, "genai_client", None)
+                if hasattr(self.engine, "_get_tier1_fast_model"):
+                    try:
+                        fast_model = self.engine._get_tier1_fast_model(prefer_fast=True) or "gemini-3.8-flash"
+                    except Exception:
+                        pass
+            macro_res = self.manager.trigger_action(
+                clean_macro,
+                vision_client=vis_cli,
+                model_endpoint=fast_model,
+            )
             status = macro_res.get("status")
+            conf_level = self.manager.get_confirmation_level() if hasattr(self.manager, "get_confirmation_level") else "verbose"
             if status == "executed":
                 ack_msg = macro_res.get("ack") or f"Executed: {macro_res.get('action')}"
+                has_explicit_ack = bool(str(macro_res.get("ack") or "").strip())
+                tts_out = None
+                if conf_level == "silent":
+                    tts_out = None
+                elif conf_level == "succinct":
+                    act_label = str(macro_res.get("action") or "Done").strip()
+                    tts_out = f"{act_label}." if len(act_label.split()) <= 4 else "Done."
+                elif conf_level == "verbose" and has_explicit_ack:
+                    tts_out = ack_msg
                 return GameInterceptionResult(
                     handled=True,
                     action_type="fast_path_macro",
                     user_message=f"⚡ [In-Game Macro] {ack_msg}",
-                    tts_message=None,
+                    tts_message=tts_out,
                     requires_context_reset=False,
                     skip_llm=True,
                     details=macro_res
@@ -682,10 +736,50 @@ class GameEngine:
                 tools.update(extra_tools)
         return tools
 
+    @staticmethod
+    def _compact_schema_node(node: Any, max_desc: int = 80) -> Any:
+        """Recursively returns a shallow-cloned tool schema with compact descriptions (preserves all types/enums/keys)."""
+        if isinstance(node, dict):
+            out = {}
+            for k, v in node.items():
+                if k == "description" and isinstance(v, str):
+                    txt = " ".join(v.split())
+                    if len(txt) > max_desc:
+                        # Prefer cutting at first sentence boundary if concise, else clean char cap
+                        dot = txt.find(". ")
+                        if 20 <= dot < max_desc:
+                            txt = txt[: dot + 1]
+                        else:
+                            txt = txt[: max_desc - 1].rstrip(" ,;:-") + "."
+                    out[k] = txt
+                else:
+                    out[k] = GameEngine._compact_schema_node(v, max_desc=max_desc)
+            return out
+        if isinstance(node, list):
+            return [GameEngine._compact_schema_node(x, max_desc=max_desc) for x in node]
+        return node
+
     def filter_tools(self, declarations: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Filters a set of tool declarations to only allowed gaming tools."""
+        """Filters tool declarations strictly to allowed Game Mode tools and compacts verbose descriptions."""
         allowed = self.get_allowed_tool_names()
-        return [d for d in declarations if d.get("name") in allowed]
+        filtered = []
+        for d in declarations:
+            if d.get("name") not in allowed:
+                continue
+            item = dict(d)
+            if isinstance(item.get("description"), str):
+                desc = " ".join(item["description"].split())
+                if len(desc) > 190:
+                    dot = desc.find(". ")
+                    if 30 <= dot < 190:
+                        desc = desc[: dot + 1]
+                    else:
+                        desc = desc[:189].rstrip(" ,;:-") + "."
+                item["description"] = desc
+            if isinstance(item.get("parameters"), dict):
+                item["parameters"] = self._compact_schema_node(item["parameters"], max_desc=75)
+            filtered.append(item)
+        return filtered
 
     def register_tools(self, dispatcher):
         """Registers all gaming tools (and any explicitly trusted Tier 2 game extension tools)."""
@@ -711,11 +805,42 @@ class GameEngine:
             sl = getattr(self.engine, "session_lifecycle", None)
             if sl is not None and hasattr(sl, "active_game_id"):
                 sl.active_game_id = str(game_id)
+            # Warm up local CPU STT in the background when Game Mode engages so Turn 1 is instant
+            def _warm_local_stt():
+                try:
+                    from core.local_stt import get_local_game_stt
+                    stt = get_local_game_stt()
+                    if stt.is_available() and not stt.is_loaded:
+                        stt.ensure_loaded()
+                except Exception:
+                    pass
+            threading.Thread(target=_warm_local_stt, daemon=True, name="WarmLocalGameSTT").start()
+            # Always-warm local mic in Game Mode (zero WebSocket cost in PTT / Economy Mode)
+            # so the very first PTT press has 0ms cold-start lag and never clips the start of speech.
+            if is_running and not getattr(self.engine, "is_running", False):
+                eng_loop = getattr(self.engine, "_loop", None)
+                if eng_loop is not None and eng_loop.is_running():
+                    try:
+                        cfg = self.engine.config_getter() if callable(getattr(self.engine, "config_getter", None)) else {}
+                        aud_mode = str((cfg.get("audio", {}) if isinstance(cfg, dict) else {}).get("mode") or "ptt").lower()
+                        if aud_mode == "ptt":
+                            logger.info("[GAME_ENGINE] Pre-warming local PTT mic stream in standby for '%s' ($0 WebSocket cost).", game_name)
+                            eng_loop.call_soon_threadsafe(self.engine.start, eng_loop)
+                    except Exception as warm_err:
+                        logger.debug("[GAME_ENGINE] Could not auto-warm PTT mic stream: %s", warm_err)
         if self.engine is not None and hasattr(self.engine, "request_pipeline_sync"):
-            try:
-                self.engine.request_pipeline_sync(reason=f"Game Mode {'Enabled' if enabled else 'Disabled'}")
-            except Exception:
-                pass
+            # Don't yank an active running game out of Economy (modular) mode on transient focus flickers;
+            # only drop back to Live if the game process exited or the user explicitly disabled Game Mode.
+            is_transient_blur = (
+                not enabled
+                and is_running
+                and not getattr(self.manager, "user_override_game_mode", False)
+            )
+            if not is_transient_blur:
+                try:
+                    self.engine.request_pipeline_sync(reason=f"Game Mode {'Enabled' if enabled else 'Disabled'}")
+                except Exception:
+                    pass
         if callable(self.on_notify):
             prof = self.manager.get_profile(game_id) if game_id else None
             fps_mon = bool(prof.get("fps_monitoring", True)) if prof else True

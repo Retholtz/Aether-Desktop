@@ -1663,20 +1663,40 @@ def send_directinput_combo(modifiers: list[str], key_name: str, hold_duration: f
             _send_scancode_event(sc, ext | KEYEVENTF_KEYUP)
 
 
+_SHIFTED_CHAR_MAP = {
+    "!": "1", "@": "2", "#": "3", "$": "4", "%": "5",
+    "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+    "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\",
+    ":": ";", '"': "'", "<": ",", ">": ".", "?": "/", "~": "`",
+}
+
+
 def send_directinput_string(text: str, delay_sec: float = 0.04) -> bool:
     """
     Types a string sequentially using DirectInput hardware scancodes.
-    Ideal for in-game search inputs, system query fields, or command consoles (e.g. Elite Dangerous).
+    Supports uppercase letters, shifted punctuation (?, !, :, ", etc.), and pauses briefly
+    after leading in-game chat channel prefixes (e.g. '/sy ', '/l ', '/w ') so the game's
+    comms box finishes switching channels without dropping the first word.
     """
-    for ch in text:
+    import re as _re
+    # Detect leading in-game chat channel prefix like "/sy ", "/l ", "/w ", "/sq "
+    m = _re.match(r"^(/[a-zA-Z]{1,6} )", text or "")
+    channel_prefix_end = m.end() if m else -1
+
+    for idx, ch in enumerate(text):
         ch_lower = ch.lower()
-        if ch.isupper():
-            send_directinput_combo(["shift"], ch_lower, hold_duration=0.03)
+        if ch in _SHIFTED_CHAR_MAP:
+            send_directinput_combo(["shift"], _SHIFTED_CHAR_MAP[ch], hold_duration=0.035)
+        elif ch.isupper():
+            send_directinput_combo(["shift"], ch_lower, hold_duration=0.035)
         elif ch in SCANCODE_MAP:
             send_directinput_key(ch_lower, duration_sec=0.03)
         elif ch == " ":
             send_directinput_key("space", duration_sec=0.03)
         time.sleep(delay_sec)
+        # Allow in-game chat box to process channel switch (e.g. '/sy ' -> [SYSTEM])
+        if channel_prefix_end > 0 and (idx + 1) == channel_prefix_end:
+            time.sleep(0.22)
     return True
 
 

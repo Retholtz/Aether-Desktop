@@ -111,6 +111,169 @@ class _XINPUT_STATE(ctypes.Structure):
     ]
 
 
+# Windows Multimedia Joystick API (WinMM joyGetPosEx) — supports up to 16 DirectInput / HOTAS devices x 32 buttons
+JOY_RETURNBUTTONS = 0x00000080
+JOYERR_NOERROR = 0
+
+
+class _JOYINFOEX(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("dwXpos", wintypes.DWORD),
+        ("dwYpos", wintypes.DWORD),
+        ("dwZpos", wintypes.DWORD),
+        ("dwRpos", wintypes.DWORD),
+        ("dwUpos", wintypes.DWORD),
+        ("dwVpos", wintypes.DWORD),
+        ("dwButtons", wintypes.DWORD),
+        ("dwButtonNumber", wintypes.DWORD),
+        ("dwPOV", wintypes.DWORD),
+        ("dwReserved1", wintypes.DWORD),
+        ("dwReserved2", wintypes.DWORD),
+    ]
+
+
+_XINPUT_BUTTON_LABELS = [
+    (0x0100, "GAMEPAD_LB", "Xbox · LB"),
+    (0x0200, "GAMEPAD_RB", "Xbox · RB"),
+    (0x0040, "GAMEPAD_LS", "Xbox · LS"),
+    (0x0080, "GAMEPAD_RS", "Xbox · RS"),
+    (0x1000, "GAMEPAD_A", "Xbox · A"),
+    (0x2000, "GAMEPAD_B", "Xbox · B"),
+    (0x4000, "GAMEPAD_X", "Xbox · X"),
+    (0x8000, "GAMEPAD_Y", "Xbox · Y"),
+    (0x0020, "GAMEPAD_BACK", "Xbox · Back"),
+    (0x0010, "GAMEPAD_START", "Xbox · Start"),
+    (0x0001, "GAMEPAD_DPAD_UP", "Xbox · D-Pad Up"),
+    (0x0002, "GAMEPAD_DPAD_DOWN", "Xbox · D-Pad Down"),
+    (0x0004, "GAMEPAD_DPAD_LEFT", "Xbox · D-Pad Left"),
+    (0x0008, "GAMEPAD_DPAD_RIGHT", "Xbox · D-Pad Right"),
+]
+
+
+def _load_xinput_dll():
+    if sys.platform != "win32":
+        return None
+    for dll_name in ("xinput1_4", "xinput1_3", "xinput9_1_0"):
+        try:
+            dll = ctypes.WinDLL(dll_name)
+            if hasattr(dll, "XInputGetState"):
+                dll.XInputGetState.argtypes = [wintypes.DWORD, ctypes.POINTER(_XINPUT_STATE)]
+                dll.XInputGetState.restype = wintypes.DWORD
+                return dll
+        except Exception:
+            continue
+    return None
+
+
+def _load_winmm_dll():
+    if sys.platform != "win32":
+        return None
+    try:
+        dll = ctypes.WinDLL("winmm")
+        if hasattr(dll, "joyGetPosEx"):
+            dll.joyGetPosEx.argtypes = [wintypes.UINT, ctypes.POINTER(_JOYINFOEX)]
+            dll.joyGetPosEx.restype = wintypes.UINT
+            return dll
+    except Exception:
+        pass
+    return None
+
+
+def capture_controller_button(
+    timeout_sec: float = 10.0,
+    cancel_event: Optional[threading.Event] = None,
+) -> dict:
+    """
+    Listens across all connected XInput gamepads (0..3) and DirectInput/HOTAS WinMM controllers (0..15)
+    for the next newly pressed button. Ignores buttons already held down (e.g. HOTAS toggle switches).
+    """
+    if sys.platform != "win32":
+        return {"success": False, "error": "Controller binding is supported on Windows only."}
+
+    xinput_dll = _load_xinput_dll()
+    winmm_dll = _load_winmm_dll()
+    if xinput_dll is None and winmm_dll is None:
+        return {"success": False, "error": "No Windows controller APIs (XInput/WinMM) available."}
+
+    # Capture initial baseline so latched HOTAS toggle switches don't trigger immediately
+    base_xinput = {}
+    if xinput_dll is not None:
+        st = _XINPUT_STATE()
+        for idx in range(4):
+            try:
+                if xinput_dll.XInputGetState(idx, ctypes.byref(st)) == 0:
+                    base_xinput[idx] = int(st.Gamepad.wButtons)
+            except Exception:
+                pass
+
+    base_joy = {}
+    if winmm_dll is not None:
+        ji = _JOYINFOEX()
+        ji.dwSize = ctypes.sizeof(_JOYINFOEX)
+        ji.dwFlags = JOY_RETURNBUTTONS
+        for jid in range(16):
+            try:
+                if winmm_dll.joyGetPosEx(jid, ctypes.byref(ji)) == JOYERR_NOERROR:
+                    base_joy[jid] = int(ji.dwButtons)
+            except Exception:
+                pass
+
+    deadline = time.time() + max(1.0, float(timeout_sec or 10.0))
+    while time.time() < deadline:
+        if cancel_event is not None and cancel_event.is_set():
+            return {"success": False, "cancelled": True, "error": "Cancelled."}
+
+        # 1) Check XInput first for friendly Xbox button names
+        if xinput_dll is not None:
+            st = _XINPUT_STATE()
+            for idx in range(4):
+                try:
+                    if xinput_dll.XInputGetState(idx, ctypes.byref(st)) == 0:
+                        cur = int(st.Gamepad.wButtons)
+                        prev = base_xinput.get(idx, 0)
+                        newly = cur & (~prev)
+                        if newly:
+                            for mask, code, label in _XINPUT_BUTTON_LABELS:
+                                if newly & mask:
+                                    return {
+                                        "success": True,
+                                        "binding": f"xinput:{code}",
+                                        "display": label,
+                                    }
+                        base_xinput[idx] = cur
+                except Exception:
+                    continue
+
+        # 2) Check WinMM (DirectInput / HOTAS sticks, throttles, button boxes, non-Xbox controllers)
+        if winmm_dll is not None:
+            ji = _JOYINFOEX()
+            ji.dwSize = ctypes.sizeof(_JOYINFOEX)
+            ji.dwFlags = JOY_RETURNBUTTONS
+            for jid in range(16):
+                try:
+                    if winmm_dll.joyGetPosEx(jid, ctypes.byref(ji)) == JOYERR_NOERROR:
+                        cur = int(ji.dwButtons)
+                        prev = base_joy.get(jid, 0)
+                        newly = cur & (~prev)
+                        if newly:
+                            for bit in range(32):
+                                if newly & (1 << bit):
+                                    return {
+                                        "success": True,
+                                        "binding": f"joy:{jid}:{bit}",
+                                        "display": f"Controller {jid + 1} · Btn {bit + 1}",
+                                    }
+                        base_joy[jid] = cur
+                except Exception:
+                    continue
+
+        time.sleep(0.02)
+
+    return {"success": False, "timeout": True, "error": "No controller or HOTAS button pressed."}
+
+
 # Comprehensive mapping of standard web / friendly key names to Windows Virtual Key codes
 KEY_NAME_TO_VK = {
     "space": 0x20,
@@ -264,6 +427,8 @@ class HotkeyManager:
         self.target_modifiers: List[str] = []
         self.key_display = "Space"
         self.ptt_gamepad_mask: int = 0
+        self.ptt_controller_binding: str = ""
+        self.ptt_controller_display: str = ""
 
         # HUD Overlay Mode Switch Hotkey (default Ctrl+Space)
         self.hud_mode_vk: Optional[int] = 0x20
@@ -328,7 +493,15 @@ class HotkeyManager:
         key_str = str(audio_cfg.get("ptt_key") or self.key_display or "Space")
         self.ptt_gamepad_mask = parse_gamepad_button_mask(key_str) or parse_gamepad_button_mask(self.key_display)
 
-        if self.ptt_gamepad_mask:
+        # Dual-slot Controller/HOTAS PTT binding (active simultaneously alongside keyboard keybind!)
+        self.ptt_controller_binding = str(audio_cfg.get("ptt_controller_binding") or "").strip()
+        self.ptt_controller_display = str(audio_cfg.get("ptt_controller_display") or self.ptt_controller_binding or "").strip()
+        if self.ptt_controller_binding.lower().startswith("xinput:"):
+            ctrl_mask = parse_gamepad_button_mask(self.ptt_controller_binding.split(":", 1)[1])
+            if ctrl_mask:
+                self.ptt_gamepad_mask = ctrl_mask
+
+        if parse_gamepad_button_mask(key_str) and not explicit_vk:
             self.target_vk = 0
             self.target_modifiers = []
         elif explicit_vk is not None:
@@ -366,7 +539,7 @@ class HotkeyManager:
         self._is_gamepad_down = False
         self._is_hud_key_down = False
         self._is_game_mode_key_down = False
-        if self._running and self.enabled and self.ptt_gamepad_mask:
+        if self._running and self.enabled and (self.ptt_gamepad_mask or self.ptt_controller_binding):
             self._ensure_gamepad_thread()
         if self._running and self.enabled and self.target_vk in MOUSE_PTT_VKS:
             self._ensure_mouse_poll_thread()
@@ -537,6 +710,7 @@ class HotkeyManager:
                                         True,
                                         log_msg="[PTT] Hotkey pressed -> Hold Speak ON",
                                     )
+                                    self._arm_stuck_key_watchdog(vk)
                                 elif self.ptt_type == "toggle":
                                     self._dispatch_callback(
                                         self.on_ptt_toggle,
@@ -557,6 +731,40 @@ class HotkeyManager:
         # Always pass the hook event to the next hook in chain (never swallow keystrokes)
         user32 = ctypes.windll.user32
         return user32.CallNextHookEx(None, nCode, wParam, lParam)
+
+    def _arm_stuck_key_watchdog(self, vk: int):
+        """
+        Guards Hold-to-Talk against dropped WM_KEYUP events (e.g. during fullscreen game
+        launch, Alt-Tab, or engine startup). Polls GetAsyncKeyState every 100ms while
+        `_is_key_down` is True and immediately releases PTT if the key is physically up.
+        """
+        if sys.platform != "win32" or not vk or vk in MOUSE_PTT_VKS:
+            return
+        if getattr(self, "_stuck_key_thread", None) and self._stuck_key_thread.is_alive():
+            return
+
+        def _watch():
+            user32 = ctypes.windll.user32
+            # Brief 120ms grace period for key debounce
+            time.sleep(0.12)
+            while self._running and self._is_key_down and self.ptt_type == "hold":
+                try:
+                    phys_down = bool(user32.GetAsyncKeyState(int(vk)) & 0x8000)
+                except Exception:
+                    break
+                if not phys_down:
+                    if self._is_key_down:
+                        self._is_key_down = False
+                        self._dispatch_callback(
+                            self.on_ptt_change,
+                            False,
+                            log_msg="[PTT] Physical key release detected (stuck-key safeguard) -> Hold Speak OFF",
+                        )
+                    break
+                time.sleep(0.10)
+
+        self._stuck_key_thread = threading.Thread(target=_watch, daemon=True, name="PTTStuckKeyGuard")
+        self._stuck_key_thread.start()
 
     def _low_level_mouse_proc(self, nCode: int, wParam: int, lParam: int) -> int:
         """Low-level Windows mouse hook enabling Mouse4/Mouse5/Middle Push-to-Talk."""
@@ -609,19 +817,31 @@ class HotkeyManager:
         return user32.CallNextHookEx(None, nCode, wParam, lParam)
 
     def _load_xinput(self):
-        for dll_name in ("xinput1_4", "xinput1_3", "xinput9_1_0"):
-            try:
-                dll = ctypes.WinDLL(dll_name)
-                if hasattr(dll, "XInputGetState"):
-                    dll.XInputGetState.argtypes = [wintypes.DWORD, ctypes.POINTER(_XINPUT_STATE)]
-                    dll.XInputGetState.restype = wintypes.DWORD
-                    return dll
-            except Exception:
-                continue
-        return None
+        return _load_xinput_dll()
 
-    def _poll_gamepad_once(self, xinput_dll) -> bool:
-        """Returns True if any connected XInput controller (0-3) is pressing `self.ptt_gamepad_mask`."""
+    def _poll_gamepad_once(self, xinput_dll, winmm_dll=None) -> bool:
+        """
+        Returns True if the configured Controller/HOTAS PTT button is currently pressed
+        on either XInput (Xbox gamepads) or WinMM joyGetPosEx (DirectInput / HOTAS sticks & throttles).
+        """
+        binding = str(self.ptt_controller_binding or "").strip().lower()
+        # 1) DirectInput / HOTAS WinMM binding: "joy:<joy_id>:<btn_index>"
+        if binding.startswith("joy:") and winmm_dll is not None:
+            parts = binding.split(":")
+            if len(parts) == 3:
+                try:
+                    jid = int(parts[1])
+                    bit = int(parts[2])
+                    ji = _JOYINFOEX()
+                    ji.dwSize = ctypes.sizeof(_JOYINFOEX)
+                    ji.dwFlags = JOY_RETURNBUTTONS
+                    if winmm_dll.joyGetPosEx(jid, ctypes.byref(ji)) == JOYERR_NOERROR:
+                        return bool(int(ji.dwButtons) & (1 << bit))
+                except Exception:
+                    return False
+            return False
+
+        # 2) XInput gamepad binding (either explicit xinput:* or legacy ptt_gamepad_mask)
         mask = self.ptt_gamepad_mask
         if not mask or xinput_dll is None:
             return False
@@ -636,28 +856,30 @@ class HotkeyManager:
         return False
 
     def _gamepad_poll_loop(self):
-        """Lightweight 50Hz XInput poller active only when PTT is bound to a gamepad button."""
-        xinput_dll = self._load_xinput()
-        if xinput_dll is None:
-            logger.warning("[HOTKEY] XInput DLL not available; gamepad PTT disabled.")
+        """Lightweight 50Hz Controller/HOTAS poller active when PTT has a controller binding."""
+        xinput_dll = _load_xinput_dll()
+        winmm_dll = _load_winmm_dll()
+        if xinput_dll is None and winmm_dll is None:
+            logger.warning("[HOTKEY] Neither XInput nor WinMM available; controller PTT disabled.")
             return
         while self._running:
-            if not self.enabled or not self.ptt_gamepad_mask:
+            if not self.enabled or (not self.ptt_gamepad_mask and not self.ptt_controller_binding):
                 time.sleep(0.2)
                 continue
-            pressed = self._poll_gamepad_once(xinput_dll)
+            pressed = self._poll_gamepad_once(xinput_dll, winmm_dll)
+            ctrl_label = self.ptt_controller_display or self.key_display
             if pressed and not self._is_gamepad_down:
                 self._is_gamepad_down = True
                 if self.ptt_type == "hold":
                     self._dispatch_callback(
                         self.on_ptt_change,
                         True,
-                        log_msg=f"[PTT] Gamepad ({self.key_display}) pressed -> Hold Speak ON",
+                        log_msg=f"[PTT] Controller ({ctrl_label}) pressed -> Hold Speak ON",
                     )
                 elif self.ptt_type == "toggle":
                     self._dispatch_callback(
                         self.on_ptt_toggle,
-                        log_msg=f"[PTT] Gamepad ({self.key_display}) pressed -> Toggle Mic",
+                        log_msg=f"[PTT] Controller ({ctrl_label}) pressed -> Toggle Mic",
                     )
             elif not pressed and self._is_gamepad_down:
                 self._is_gamepad_down = False
@@ -665,7 +887,7 @@ class HotkeyManager:
                     self._dispatch_callback(
                         self.on_ptt_change,
                         False,
-                        log_msg=f"[PTT] Gamepad ({self.key_display}) released -> Hold Speak OFF",
+                        log_msg=f"[PTT] Controller ({ctrl_label}) released -> Hold Speak OFF",
                     )
             time.sleep(0.02)
 

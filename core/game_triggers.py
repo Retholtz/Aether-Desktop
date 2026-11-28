@@ -348,20 +348,74 @@ class GameTriggerEngine:
             hold_ms = int(rule.get("hold_ms") or 0)
             if not phrase:
                 return {"status": "error", "message": "No keybind phrase configured."}
-            if hold_ms > 150:
-                from core.game_macro_runner import MacroRunner
-                prof = self.game_manager.get_profile(game_id) or {}
-                runner = MacroRunner()
-                err = runner._execute_single_step({"action": "trigger_bind", "phrase": phrase, "hold_ms": hold_ms}, prof)
-                return err or {"status": "executed", "rule": rule_name, "message": f"Triggered '{phrase}' (hold {hold_ms}ms)."}
-            return self.game_manager.execute_keybind(phrase, game_id=game_id)
+            from core.game_macro_runner import MacroRunner
+            prof = self.game_manager.get_profile(game_id) or {}
+            runner = MacroRunner()
+            step_cfg: Dict[str, Any] = {"action": "trigger_bind", "phrase": phrase}
+            if hold_ms > 0:
+                step_cfg["hold_ms"] = hold_ms
+            err = runner._execute_single_step(step_cfg, prof)
+            return err or {"status": "executed", "rule": rule_name, "message": f"Triggered '{phrase}'."}
 
         # 3. Saved Macro
         if action_type == "macro":
             macro_name = str(rule.get("macro_name") or rule.get("action_value") or "").strip()
             if not macro_name:
                 return {"status": "error", "message": "No macro name configured."}
-            return self.game_manager.execute_keybind(macro_name, game_id=game_id)
+            from core.game_macro_runner import MacroRunner
+            prof = self.game_manager.get_profile(game_id) or {}
+            runner = MacroRunner()
+            if hasattr(runner, "execute_macro"):
+                res = runner.execute_macro(macro_name, prof)
+                if res:
+                    return res
+            err = runner._execute_single_step({"action": "trigger_bind", "phrase": macro_name}, prof)
+            return err or {"status": "executed", "rule": rule_name, "message": f"Triggered macro '{macro_name}'."}
+
+        # 4b. Fast 1-Shot Vision Align + Deterministic Row Sweep (e.g. station top service icons)
+        if action_type == "ui_align_sweep":
+            slots = rule.get("slots") or []
+            sweep_keys = rule.get("sweep_keys") or []
+            if not slots or not sweep_keys:
+                return {"status": "error", "message": "ui_align_sweep requires 'slots' and 'sweep_keys'."}
+            client = None
+            if self.engine is not None:
+                client = getattr(self.engine, "genai_client", None) or getattr(self.engine, "client", None)
+            if client is None:
+                client = getattr(self.game_manager, "vision_client", None)
+            if client is None:
+                return {"status": "error", "message": "Vision client unavailable for ui_align_sweep."}
+            from core.game_nav import UniversalGameNavigator
+            prof = self.game_manager.get_profile(game_id) or {}
+            nav = UniversalGameNavigator(
+                client=client,
+                model_endpoint="gemini-3.8-flash",
+                target_process=prof.get("process_name") or "",
+                map_controls=self.game_manager.get_map_controls(game_id) if hasattr(self.game_manager, "get_map_controls") else {},
+                game_name=prof.get("display_name") or game_id,
+                keybinds=prof.get("keybinds") or {},
+                telemetry_adapter=getattr(self.game_manager, "active_telemetry_adapter", None),
+            )
+            res = nav.align_and_sweep_row(
+                slots=list(slots),
+                target_slot=int(rule.get("target_slot") or 0),
+                pre_keys=list(rule.get("pre_keys") or []),
+                sweep_keys=list(sweep_keys),
+                align_left_key=str(rule.get("align_left_key") or "left"),
+                align_right_key=str(rule.get("align_right_key") or "right"),
+                row_description=str(rule.get("row_description") or "top service icon row"),
+                abort_on_user_input=not is_test,
+                pre_wait_ms=int(rule.get("pre_wait_ms") or 220),
+                arrow_interval_ms=int(rule.get("arrow_interval_ms") or 200),
+                space_dwell_ms=int(rule.get("space_dwell_ms") or 380),
+            )
+            logger.info(
+                "[TRIGGERS] ui_align_sweep '%s' finished: status=%s msg=%s",
+                rule_name,
+                res.get("status") if isinstance(res, dict) else None,
+                str(res.get("message") or "")[:140] if isinstance(res, dict) else "",
+            )
+            return res
 
         # 4. Raw Key / Click Sequence
         if action_type == "key_sequence":
@@ -406,9 +460,13 @@ class GameTriggerEngine:
                 telemetry_adapter=getattr(self.game_manager, "active_telemetry_adapter", None),
             )
             goal_key = goal.lower().strip()
-            # Never blind-replay a cached recipe for station main menu dock services (cursor position
+            # Never blind-replay or cache a recipe for station main menu dock services (cursor position
             # varies between starports, carriers, and construction sites — always verify visually!).
-            skip_replay = ("refuel" in goal_key and "station" in goal_key) or str(rule.get("id") or "") == "auto_dock_services"
+            skip_replay = (
+                bool(rule.get("skip_recipe_cache"))
+                or ("refuel" in goal_key and "station" in goal_key)
+                or str(rule.get("id") or "") == "auto_dock_services"
+            )
             learned = None if skip_replay else ((prof.get("learned_ui_recipes") or {}).get(goal_key) if isinstance(prof.get("learned_ui_recipes"), dict) else None)
             # Background triggers use strict yield-to-player safety: max 3 steps, abort immediately
             # if the player moves the mouse, and NEVER fire Escape/Back cleanup_keys that close open menus.
@@ -428,7 +486,8 @@ class GameTriggerEngine:
                 str(res.get("message") or "")[:140] if isinstance(res, dict) else "",
             )
             if (
-                isinstance(res, dict)
+                not skip_replay
+                and isinstance(res, dict)
                 and res.get("status") == "verified_done"
                 and isinstance(res.get("learned_recipe"), dict)
                 and res["learned_recipe"].get("actions")
@@ -552,10 +611,14 @@ class CompanionChitChatManager:
         self._next_idle_sec: float = 0.0
         self._active_freq_rolled: str = ""
         self._recent_topics: List[str] = []
+        self._recent_angles: List[str] = []
+        self._recent_spoken_lines: List[str] = []
+        self._last_scenic_ts: float = 0.0
+        self._news_cache: Dict[str, Tuple[float, List[Dict[str, str]]]] = {}
         self._visited_locations: set = set()
         self._joke_theme_idx: int = random.randint(0, len(self._JOKE_THEMES) - 1)
         self._fact_theme_idx: int = random.randint(0, len(self._FACT_THEMES) - 1)
-        self._banter_idx: int = 0
+        self._banter_idx: int = random.randint(0, 7)
         self._lock = threading.Lock()
         self._running = True
         self._idle_thread = threading.Thread(target=self._idle_loop, daemon=True, name="CompanionChitChatLoop")
@@ -586,6 +649,7 @@ class CompanionChitChatManager:
                 "chat_local": False,
                 "chat_system": False,
                 "chat_npc": False,
+                "ship_scan": False,
                 "chat_squadron": True,
                 "chat_player": True,
                 "chat_translate": True,
@@ -604,6 +668,7 @@ class CompanionChitChatManager:
             "chat_local": bool(prof.get("chitchat_chat_local", False)),
             "chat_system": bool(prof.get("chitchat_chat_system", False)),
             "chat_npc": bool(prof.get("chitchat_chat_npc", False)),
+            "ship_scan": bool(prof.get("chitchat_ship_scan", False)),
             "chat_squadron": bool(prof.get("chitchat_chat_squadron", True)),
             "chat_player": bool(prof.get("chitchat_chat_player", True)),
             "chat_translate": bool(prof.get("chitchat_chat_translate", True)),
@@ -611,23 +676,26 @@ class CompanionChitChatManager:
 
     def record_spoken_chitchat(self, game_id: str, spoken_text: str) -> None:
         """
-        Captures a concise summary of Aether's actual spoken joke/fact right after a Chit-Chat
-        turn finishes so `chitchat_history` remembers the exact punchline/fact across sessions.
+        Captures a concise summary of EVERY spoken Chit-Chat turn into a 60-item session buffer
+        and the 250-item cross-session `chitchat_history` so Aether stays fresh over 2-3+ hour sessions.
         """
         clean = re.sub(r"\s+", " ", str(spoken_text or "").strip())
         if not clean or len(clean) < 12:
             return
+        angle_label = "banter"
         with self._lock:
             pending = self._pending_history_tag
-            if not pending:
-                return
-            p_gid, p_angle, p_ts = pending
-            if p_gid != game_id or (time.time() - p_ts) > 45.0:
+            if pending:
+                p_gid, p_angle, p_ts = pending
+                if p_gid == game_id and (time.time() - p_ts) <= 60.0:
+                    angle_label = p_angle
                 self._pending_history_tag = None
-                return
-            self._pending_history_tag = None
+            summary = f"{angle_label}: {clean[:150]}"
+            self._recent_spoken_lines.append(summary)
+            if len(self._recent_spoken_lines) > 60:
+                self._recent_spoken_lines = self._recent_spoken_lines[-60:]
         if hasattr(self.game_manager, "record_chitchat_history"):
-            self.game_manager.record_chitchat_history(game_id, f"{p_angle}: {clean[:150]}")
+            self.game_manager.record_chitchat_history(game_id, f"{angle_label}: {clean[:150]}")
 
     @staticmethod
     def _classify_chat_channel(raw_channel: str) -> str:
@@ -854,21 +922,127 @@ class CompanionChitChatManager:
             return True
         return False
 
-    def _pick_idle_banter_angle(self, settings: Dict[str, Any]) -> Tuple[str, str]:
-        """Selects the next banter angle from the player's enabled topic checkboxes (Jokes / Facts / Relevant Info)."""
+    def _fetch_game_news_item(self, game_id: str) -> Optional[Dict[str, str]]:
+        """
+        100% game-agnostic live news fetcher driven by module `news_feed` config (`url`, `label`, `format`).
+        Caches articles for 3 hours in memory and picks one unshared recent headline (deduped against
+        both in-session history and persistent `chitchat_history`).
+        """
+        try:
+            from core.game_modules import get_module_for_game
+            prof = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else None
+            mod = get_module_for_game(game_id, profile=prof) or {}
+            nf = mod.get("news_feed") if isinstance(mod.get("news_feed"), dict) else None
+            if not nf or not nf.get("url"):
+                return None
+            url = str(nf["url"]).strip()
+            label = str(nf.get("label") or "Game News").strip()
+            fmt = str(nf.get("format") or "auto").strip().lower()
+            now = time.time()
+
+            with self._lock:
+                cached = self._news_cache.get(game_id)
+            articles: List[Dict[str, str]] = []
+            if cached and (now - cached[0]) < 10800.0:
+                articles = list(cached[1])
+            else:
+                import urllib.request
+                import json as _json
+                req = urllib.request.Request(url, headers={"User-Agent": "Aether-Desktop/1.0"})
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    raw_body = resp.read().decode("utf-8", errors="ignore")
+                if fmt in ("drupal_jsonapi", "json", "auto") and raw_body.lstrip().startswith(("{", "[")):
+                    parsed = _json.loads(raw_body)
+                    items = parsed.get("data") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+                    for item in (items or [])[:12]:
+                        if not isinstance(item, dict):
+                            continue
+                        attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else item
+                        title = str(attrs.get("title") or attrs.get("headline") or "").strip()
+                        body_raw = attrs.get("body")
+                        if isinstance(body_raw, dict):
+                            body_txt = str(body_raw.get("value") or body_raw.get("processed") or "")
+                        else:
+                            body_txt = str(body_raw or attrs.get("summary") or attrs.get("description") or "")
+                        body_clean = re.sub(r"<[^>]+>", " ", body_txt)
+                        body_clean = re.sub(r"\s+", " ", body_clean).strip()[:260]
+                        dt = str(attrs.get("field_galnet_date") or attrs.get("date") or attrs.get("published_at") or "").strip()
+                        if title:
+                            articles.append({"title": title, "summary": body_clean, "date": dt, "label": label})
+                elif fmt in ("rss", "xml", "auto") and "<item" in raw_body.lower():
+                    import xml.etree.ElementTree as ET
+                    root = ET.fromstring(raw_body)
+                    for item in root.findall(".//item")[:12]:
+                        title = (item.findtext("title") or "").strip()
+                        desc = re.sub(r"<[^>]+>", " ", (item.findtext("description") or "")).strip()[:260]
+                        dt = (item.findtext("pubDate") or "").strip()
+                        if title:
+                            articles.append({"title": title, "summary": desc, "date": dt, "label": label})
+                with self._lock:
+                    self._news_cache[game_id] = (now, list(articles))
+
+            if not articles:
+                return None
+
+            hist_blob = " ".join(str(x).lower() for x in ((prof or {}).get("chitchat_history") or [])[-120:])
+            with self._lock:
+                sess_blob = " ".join(self._recent_spoken_lines[-60:]).lower()
+            combined_seen = hist_blob + " " + sess_blob
+            unseen = [a for a in articles if a["title"].lower()[:36] not in combined_seen]
+            if not unseen:
+                return None
+            return unseen[0]
+        except Exception as e:
+            logger.debug("[CHITCHAT] Game news fetch skipped for '%s': %s", game_id, e)
+            return None
+
+    def _pick_idle_banter_angle(
+        self,
+        settings: Dict[str, Any],
+        game_id: str = "",
+        allow_scenic: bool = True,
+    ) -> Tuple[str, str]:
+        """
+        Selects a fresh, non-repetitive banter angle across ALL enabled topic checkboxes
+        (Jokes / Facts & Trivia / Relevant Info / Live Game News / Scenic Observation),
+        enforcing strict category rotation and a 12-minute cooldown on scenic/star remarks.
+        """
+        now = time.time()
         pool: List[str] = []
-        if settings.get("topic_relevant", True):
-            pool.extend(["scenic_observation", "goal_checkin", "recent_discovery_callback"])
-        if settings.get("topic_facts", True):
-            pool.append("fact")
         if settings.get("topic_jokes", False):
             pool.append("joke")
+        if settings.get("topic_facts", True):
+            pool.append("fact")
+        if settings.get("topic_relevant", True):
+            pool.extend(["goal_checkin", "recent_discovery_callback"])
+            # Include live in-universe game news (e.g. GalNet) whenever configured in the module
+            if game_id:
+                try:
+                    from core.game_modules import get_module_for_game
+                    mod = get_module_for_game(game_id, profile=self.game_manager.get_profile(game_id) if self.game_manager else None) or {}
+                    if isinstance(mod.get("news_feed"), dict) and mod["news_feed"].get("url"):
+                        pool.append("game_news")
+                except Exception:
+                    pass
+            with self._lock:
+                scenic_ok = allow_scenic and (now - self._last_scenic_ts) >= 720.0
+            if scenic_ok:
+                pool.append("scenic_observation")
         if not pool:
-            pool = ["scenic_observation"]
+            pool = ["goal_checkin"]
 
         with self._lock:
-            angle = pool[self._banter_idx % len(pool)]
+            recent_cats = list(self._recent_angles[-3:])
+            fresh_pool = [a for a in pool if a not in recent_cats]
+            if not fresh_pool:
+                fresh_pool = [a for a in pool if not recent_cats or a != recent_cats[-1]] or pool
+            angle = fresh_pool[self._banter_idx % len(fresh_pool)]
             self._banter_idx += 1
+            self._recent_angles.append(angle)
+            if len(self._recent_angles) > 25:
+                self._recent_angles = self._recent_angles[-25:]
+            if angle == "scenic_observation":
+                self._last_scenic_ts = now
             theme_seed = ""
             if angle == "joke":
                 theme_seed = self._JOKE_THEMES[self._joke_theme_idx % len(self._JOKE_THEMES)]
@@ -890,6 +1064,7 @@ class CompanionChitChatManager:
         event_type: str = "",
         state_snapshot: Optional[Dict[str, Any]] = None,
         peek_mood: str = "calm",
+        news_item: Optional[Dict[str, str]] = None,
     ) -> str:
         callsign = self.game_manager.get_callsign(game_id) if hasattr(self.game_manager, "get_callsign") else ""
         allow_swear_now = self._should_allow_profanity_now(
@@ -905,12 +1080,13 @@ class CompanionChitChatManager:
             else " Keep language clean (no profanity on this line)."
         )
         prof = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else {}
-        hist_entries = [str(x) for x in ((prof or {}).get("chitchat_history") or [])[-35:] if str(x).strip()]
+        hist_entries = [str(x) for x in ((prof or {}).get("chitchat_history") or [])[-60:] if str(x).strip()]
         with self._lock:
-            session_recent = list(self._recent_topics[-5:])
-        avoid_bits = list(dict.fromkeys(session_recent + hist_entries))
+            session_spoken = list(self._recent_spoken_lines[-30:])
+            session_recent = list(self._recent_topics[-12:])
+        avoid_bits = list(dict.fromkeys(session_spoken + hist_entries + session_recent))
         recent_avoid = (
-            f" STRICT ANTI-REPETITION — do NOT repeat or recycle any of these past jokes, facts, or topics: {'; '.join(avoid_bits[-35:])}."
+            f" STRICT ANTI-REPETITION (last {min(len(avoid_bits), 45)} remarks) — do NOT repeat, paraphrase, or recycle ANY of these past jokes, facts, headlines, or star/corona observations: {'; '.join(avoid_bits[-45:])}."
             if avoid_bits
             else ""
         )
@@ -924,25 +1100,33 @@ class CompanionChitChatManager:
                 else ""
             )
         )
+        news_hint = ""
+        if banter_angle == "game_news" and isinstance(news_item, dict) and news_item.get("title"):
+            news_hint = (
+                f" Bring up this fresh {news_item.get('label', 'in-universe news')} story casually like a real co-pilot catching up on the wire — "
+                f"Headline: \"{news_item['title']}\" ({news_item.get('date', 'recent')}). "
+                f"Summary: {news_item.get('summary', '')}. React in 1-2 natural, conversational sentences (do NOT read it like a news anchor!)."
+            )
         angle_hints = {
-            "scenic_observation": " Focus on the atmosphere, surroundings, or current journey.",
-            "goal_checkin": " Casually riff on the player's active goal or checklist if present, otherwise make an organic travel remark.",
-            "recent_discovery_callback": " Optionally call back to a recent discovery or milestone from this session.",
+            "scenic_observation": " Focus on a fresh atmospheric detail of the surroundings or journey (avoid generic 'corona/furnace' clichés if you've mentioned stars recently).",
+            "goal_checkin": " Casually riff on the player's active goal, cargo, or checklist if present, otherwise make an organic travel/crew remark (do NOT comment on stars/coronas).",
+            "recent_discovery_callback": " Call back to a recent discovery, port, ship loadout quirk, or session milestone (do NOT comment on stars/coronas).",
+            "game_news": news_hint or " Share a casual in-universe rumor or current-events remark.",
             "joke": (
-                f" Tell one fresh, clever, quick in-world joke fitting this game's genre/setting "
-                f"(theme angle: {theme_seed or 'co-pilot dry wit'}). Keep it punchy (1-2 sentences) and completely original."
+                f" Tell ONE fresh, clever, quick in-world joke or dry co-pilot quip fitting this game's genre/setting "
+                f"(theme angle: {theme_seed or 'co-pilot dry wit'}). Keep it punchy (1-2 sentences), completely original, and do NOT talk about stars/coronas."
             ),
             "fact": (
-                f" Share one genuinely interesting, concise in-universe lore tidbit or real-world fact tied to this game's setting "
-                f"(theme angle: {theme_seed or 'setting trivia'}). Keep it conversational (1-2 sentences)."
+                f" Share ONE genuinely interesting, concise in-universe lore tidbit or real-world science/history fact tied to this game's setting "
+                f"(theme angle: {theme_seed or 'setting trivia'}). Keep it conversational (1-2 sentences) and do NOT talk about stars/coronas."
             ),
         }
         angle_part = angle_hints.get(banter_angle, "")
         addr = f" (you may address them as {callsign.split(';')[0].strip()})" if callsign else ""
         return (
             f"[COMPANION CHIT-CHAT] Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
-            f"reacting to what's happening right now. Context: {context_note}.{screen_part}{emotive_part}{angle_part}"
-            f"{profanity_rule}{recent_avoid} Sound like a real wingman/co-pilot, NOT an AI assistant."
+            f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}"
+            f"{profanity_rule}{recent_avoid} Sound like a real human wingman/co-pilot, NOT an AI assistant."
         )
 
     def _enrich_event_context(
@@ -983,6 +1167,87 @@ class CompanionChitChatManager:
             bits.append(f"Incoming hail from {ev.get('From')}: {str(ev.get('Message_Localised'))[:90]}")
         return ", ".join(bits)
 
+    def _is_engine_busy_for_proactive(self) -> bool:
+        if not self.engine:
+            return True
+        if (
+            getattr(self.engine, "is_speaking", False)
+            or getattr(self.engine, "_is_speaking", False)
+            or getattr(self.engine, "is_user_speaking", False)
+            or getattr(self.engine, "_user_speaking", False)
+            or getattr(self.engine, "is_tool_executing", False)
+        ):
+            return True
+        lock_fn = getattr(self.engine, "_get_tts_playback_lock", None)
+        if callable(lock_fn):
+            try:
+                if lock_fn().locked():
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _dispatch_or_defer_chat_prompt(self, game_id: str, prompt: str, ttl_sec: float = 15.0) -> bool:
+        """
+        Dispatches a post-spam-filter chat/scan prompt immediately when idle, or holds it in a
+        single-slot deferred buffer (15s TTL) while Aether is speaking or running a tool so real
+        NPC hails aren't silently dropped without ever piling up a stale queue.
+        """
+        if not self._is_engine_busy_for_proactive():
+            return _dispatch_engine_proactive_prompt(self.engine, prompt)
+
+        now = time.time()
+        start_worker = False
+        with self._lock:
+            self._deferred_proactive = (now, float(ttl_sec), game_id, prompt)
+            if not getattr(self, "_deferred_flush_active", False):
+                self._deferred_flush_active = True
+                start_worker = True
+
+        if start_worker:
+            def _flush_deferred():
+                try:
+                    while True:
+                        time.sleep(1.0)
+                        with self._lock:
+                            pending = getattr(self, "_deferred_proactive", None)
+                            if not pending:
+                                self._deferred_flush_active = False
+                                return
+                            enq_ts, ttl, p_gid, p_prompt = pending
+                            if (time.time() - enq_ts) > ttl:
+                                self._deferred_proactive = None
+                                self._deferred_flush_active = False
+                                return
+                        if not self.engine or not getattr(self.engine, "is_running", False):
+                            with self._lock:
+                                self._deferred_proactive = None
+                                self._deferred_flush_active = False
+                            return
+                        if self._is_engine_busy_for_proactive():
+                            continue
+                        # Short settle pause after tool/speech completes
+                        time.sleep(1.5)
+                        with self._lock:
+                            pending = getattr(self, "_deferred_proactive", None)
+                            self._deferred_proactive = None
+                            self._deferred_flush_active = False
+                        if not pending:
+                            return
+                        enq_ts, ttl, p_gid, p_prompt = pending
+                        if (time.time() - enq_ts) > ttl or self._is_engine_busy_for_proactive():
+                            return
+                        if self._is_suppressed_by_companion(p_gid):
+                            return
+                        _dispatch_engine_proactive_prompt(self.engine, p_prompt)
+                        return
+                except Exception:
+                    with self._lock:
+                        self._deferred_flush_active = False
+
+            threading.Thread(target=_flush_deferred, daemon=True, name="DeferredChitChatFlush").start()
+        return True
+
     def on_telemetry_event(
         self,
         game_id: str,
@@ -991,7 +1256,6 @@ class CompanionChitChatManager:
         state_snapshot: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Potentially emits an organic event-triggered chit-chat remark or filtered in-game chat relay."""
-        self._last_event_ts = time.time()
         settings = self._get_settings(game_id)
         if settings["frequency"] == "off":
             return False
@@ -1011,10 +1275,6 @@ class CompanionChitChatManager:
             if not getattr(self.game_manager, "game_mode_enabled", False):
                 return False
             if not _is_game_process_actively_running(self.game_manager, game_id):
-                return False
-            if getattr(self.engine, "is_speaking", False) or getattr(self.engine, "_is_speaking", False):
-                return False
-            if getattr(self.engine, "is_user_speaking", False) or getattr(self.engine, "_user_speaking", False):
                 return False
             if self._is_suppressed_by_companion(game_id):
                 return False
@@ -1113,7 +1373,108 @@ class CompanionChitChatManager:
                     f"Briefly and naturally relay/summarize what {sender} said in the {bucket} chat to the player in 1 short sentence."
                     f"{translate_rule}"
                 )
-            return _dispatch_engine_proactive_prompt(self.engine, chat_prompt)
+            return self._dispatch_or_defer_chat_prompt(game_id, chat_prompt, ttl_sec=15.0)
+
+        # Dedicated Target / Ship Scan Commentary (e.g. ShipTargeted ScanStage >= 3 or generic target_scan events)
+        ev_low = str(event_type or "").strip().lower()
+        is_target_scan = bool(
+            ev_low in ("shiptargeted", "target_scan", "ship_scan")
+            or (ev_dict.get("TargetLocked") is True and ev_dict.get("ScanStage") is not None)
+        )
+        if is_target_scan:
+            if not settings.get("ship_scan", False):
+                return False
+            if ev_dict.get("TargetLocked") is False:
+                return False
+            # Wait for full scan completion (ScanStage >= 3) when scan stages are reported
+            scan_stage = ev_dict.get("ScanStage")
+            if scan_stage is not None:
+                try:
+                    if int(scan_stage) < 3:
+                        return False
+                except Exception:
+                    return False
+            if not self.engine or not getattr(self.engine, "is_running", False):
+                return False
+            if not getattr(self.game_manager, "game_mode_enabled", False):
+                return False
+            if not _is_game_process_actively_running(self.game_manager, game_id):
+                return False
+            if self._is_suppressed_by_companion(game_id):
+                return False
+
+            pilot = str(ev_dict.get("PilotName_Localised") or ev_dict.get("PilotName") or "").strip()
+            ship = str(ev_dict.get("Ship_Localised") or ev_dict.get("Ship") or "").strip()
+            if not pilot and not ship:
+                return False
+            if pilot.startswith("$") and ev_dict.get("PilotName_Localised"):
+                pilot = str(ev_dict.get("PilotName_Localised")).strip()
+
+            now = time.time()
+            target_key = f"{pilot.lower()}|{ship.lower()}"
+            with self._lock:
+                last_scan_ts = getattr(self, "_last_ship_scan_ts", 0.0)
+                if (now - last_scan_ts) < 25.0:
+                    return False
+                seen_targets = getattr(self, "_recent_scanned_targets", None)
+                if seen_targets is None:
+                    seen_targets = {}
+                    self._recent_scanned_targets = seen_targets
+                if (now - seen_targets.get(target_key, 0.0)) < 600.0:
+                    return False
+                seen_targets[target_key] = now
+                if len(seen_targets) > 100:
+                    for k_old in sorted(seen_targets, key=seen_targets.get)[:35]:
+                        seen_targets.pop(k_old, None)
+                self._last_ship_scan_ts = now
+
+            is_player = pilot.upper().startswith("CMDR ")
+            rank = str(ev_dict.get("PilotRank") or "").strip()
+            legal = str(ev_dict.get("LegalStatus") or "").strip()
+            bounty = ev_dict.get("Bounty")
+            faction = str(ev_dict.get("Faction") or "").strip()
+            power = str(ev_dict.get("Power") or "").strip()
+            shield = ev_dict.get("ShieldHealth")
+            hull = ev_dict.get("HullHealth")
+
+            facts = []
+            if pilot:
+                facts.append(f"Pilot={'Human player ' + pilot if is_player else pilot}")
+            if ship:
+                facts.append(f"Ship={ship}")
+            if rank:
+                facts.append(f"Rank={rank}")
+            if legal:
+                facts.append(f"Status={legal}")
+            if bounty:
+                try:
+                    facts.append(f"Bounty={int(bounty):,} cr")
+                except Exception:
+                    facts.append(f"Bounty={bounty}")
+            if shield is not None:
+                try:
+                    s_pct = round(float(shield))
+                    facts.append("Shields=NONE (0%, shieldless!)" if s_pct <= 0 else f"Shields={s_pct}%")
+                except Exception:
+                    pass
+            if hull is not None:
+                try:
+                    facts.append(f"Hull={round(float(hull))}%")
+                except Exception:
+                    pass
+            if faction:
+                facts.append(f"Faction={faction}")
+            if power:
+                facts.append(f"Power={power}")
+
+            scan_prompt = (
+                f"[IN-GAME TARGET SCAN] "
+                f"Sensors just completed a full scan on target: {', '.join(facts)}. "
+                f"Make a quick, natural 1-sentence in-character co-pilot observation about this contact "
+                f"(e.g., remarking on a funny/notable pilot name, Wanted status/bounty, flying shieldless or damaged, "
+                f"ship class, or spotting another human Commander). Keep it punchy and conversational — do not list every field robotically."
+            )
+            return self._dispatch_or_defer_chat_prompt(game_id, scan_prompt, ttl_sec=15.0)
 
         if not self._can_chitchat_now(game_id, settings):
             return False
@@ -1134,26 +1495,55 @@ class CompanionChitChatManager:
         if random.random() > cfg["event_prob"]:
             return False
 
+        ev_low_banter = str(event_type or "").lower()
+        is_combat_or_urgent_ev = ev_low_banter in (
+            "underattack", "interdicted", "shieldstate", "hulldamage", "heatwarning", "heatdamage",
+            "fighterdestroyed", "died", "escapeinterdiction", "bounty", "repairall",
+        )
+        # On routine travel events (e.g. FSDJump, SupercruiseExit, Undocked, Docked), rotate cleanly
+        # across Jokes, Facts & Trivia, Relevant Info, Live Game News (GalNet), and occasional Scenic remarks
+        # so Aether NEVER falls into a repetitive "look at that star corona" loop!
+        angle, theme_seed = (
+            ("scenic_observation", "")
+            if is_combat_or_urgent_ev
+            else self._pick_idle_banter_angle(settings, game_id=game_id, allow_scenic=True)
+        )
+
         with self._lock:
             self._last_chitchat_ts = time.time()
             self._session_chitchat_count += 1
             self._roll_timers_locked(settings["frequency"])
-            self._recent_topics.append(str(event_type))
-            if len(self._recent_topics) > 10:
-                self._recent_topics = self._recent_topics[-10:]
+            self._recent_topics.append(f"{event_type}:{angle}")
+            if len(self._recent_topics) > 60:
+                self._recent_topics = self._recent_topics[-60:]
 
         def _run_bg():
+            nonlocal angle, theme_seed
+            news_item = None
+            if angle == "game_news":
+                news_item = self._fetch_game_news_item(game_id)
+                if not news_item:
+                    angle, theme_seed = self._pick_idle_banter_angle(settings, game_id="", allow_scenic=False)
             ctx_note = self._enrich_event_context(event_type, raw_event, state_snapshot)
-            peek = self._describe_screen_peek(game_id) if settings["screen_peek"] else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
+            # Only run Screen Peek on scenic / urgent moments (skip on Jokes, Facts & News so stars don't hijack the topic!)
+            want_peek = bool(settings["screen_peek"]) and (is_combat_or_urgent_ev or angle == "scenic_observation")
+            peek = self._describe_screen_peek(game_id) if want_peek else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
+            with self._lock:
+                self._pending_history_tag = (game_id, angle, time.time())
+            if angle == "game_news" and news_item and hasattr(self.game_manager, "record_chitchat_history"):
+                self.game_manager.record_chitchat_history(game_id, f"game_news: {news_item['title'][:120]}")
             prompt = self._build_chitchat_prompt(
                 game_id,
                 ctx_note,
                 settings,
                 screen_note=peek.get("scene", ""),
                 urgent=bool(peek.get("urgent", False)),
+                banter_angle=angle,
+                theme_seed=theme_seed,
                 event_type=event_type,
                 state_snapshot=state_snapshot,
                 peek_mood=peek.get("mood", "calm"),
+                news_item=news_item,
             )
             _dispatch_engine_proactive_prompt(self.engine, prompt)
 
@@ -1198,7 +1588,8 @@ class CompanionChitChatManager:
                 _dispatch_engine_proactive_prompt(self.engine, prompt)
                 continue
 
-            # Quiet cruising / ambient banter using randomized per-level idle timer
+            # Quiet cruising / ambient banter using randomized per-level idle timer (gated by last spoken chitchat,
+            # NOT reset by noisy background telemetry events so Jokes, Facts & News actually fire!)
             with self._lock:
                 if self._active_freq_rolled != settings["frequency"] or self._next_idle_sec <= 0:
                     self._roll_timers_locked(settings["frequency"])
@@ -1207,11 +1598,17 @@ class CompanionChitChatManager:
             if (time.time() - max(self._last_chitchat_ts, self._last_event_ts)) < idle_target:
                 continue
 
-            angle, theme_seed = self._pick_idle_banter_angle(settings)
+            angle, theme_seed = self._pick_idle_banter_angle(settings, game_id=active_id, allow_scenic=True)
+            news_item = None
+            if angle == "game_news":
+                news_item = self._fetch_game_news_item(active_id)
+                if not news_item:
+                    angle, theme_seed = self._pick_idle_banter_angle(settings, game_id="", allow_scenic=False)
             with self._lock:
                 self._last_chitchat_ts = time.time()
                 self._session_chitchat_count += 1
                 self._roll_timers_locked(settings["frequency"])
+                self._pending_history_tag = (active_id, angle, time.time())
 
             prof = self.game_manager.get_profile(active_id) or {}
             st = adapter.get_state() if (adapter and hasattr(adapter, "get_state")) else {}
@@ -1224,7 +1621,8 @@ class CompanionChitChatManager:
                 ctx_parts.append(f"Player goals: {goals}")
             if recent_log and settings.get("topic_relevant", True):
                 ctx_parts.append(f"Recent discovery: {recent_log}")
-            peek = self._describe_screen_peek(active_id) if settings["screen_peek"] else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
+            want_peek = bool(settings["screen_peek"]) and angle == "scenic_observation"
+            peek = self._describe_screen_peek(active_id) if want_peek else {"notable": False, "urgent": False, "mood": "calm", "scene": ""}
             prompt = self._build_chitchat_prompt(
                 active_id,
                 " | ".join(ctx_parts),
@@ -1235,13 +1633,13 @@ class CompanionChitChatManager:
                 theme_seed=theme_seed,
                 state_snapshot=st,
                 peek_mood=peek.get("mood", "calm"),
+                news_item=news_item,
             )
-            if angle in ("joke", "fact"):
-                with self._lock:
-                    self._pending_history_tag = (active_id, angle, time.time())
-                if hasattr(self.game_manager, "record_chitchat_history"):
-                    self.game_manager.record_chitchat_history(
-                        active_id,
-                        f"{angle}: {theme_seed} ({loc})",
-                    )
+            if angle == "game_news" and news_item and hasattr(self.game_manager, "record_chitchat_history"):
+                self.game_manager.record_chitchat_history(active_id, f"game_news: {news_item['title'][:120]}")
+            elif angle in ("joke", "fact") and hasattr(self.game_manager, "record_chitchat_history"):
+                self.game_manager.record_chitchat_history(
+                    active_id,
+                    f"{angle}: {theme_seed} ({loc})",
+                )
             _dispatch_engine_proactive_prompt(self.engine, prompt)

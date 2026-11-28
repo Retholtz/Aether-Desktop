@@ -715,6 +715,26 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                         elif not in_zone and tkey in self._last_threshold_values:
                             self._last_threshold_values.pop(tkey, None)
 
+                # Check declarative boolean flag_events (e.g. fsd_charging False -> True => 'FSDCharging')
+                flag_event_rules = self._tel_cfg.get("flag_events") or []
+                if isinstance(flag_event_rules, list) and flag_event_rules:
+                    if not hasattr(self, "_last_flag_event_states"):
+                        self._last_flag_event_states = {}
+                    for fr in flag_event_rules:
+                        if not isinstance(fr, dict):
+                            continue
+                        fname = str(fr.get("flag") or "").strip()
+                        on_true = str(fr.get("on_true") or "").strip()
+                        if not fname or not on_true:
+                            continue
+                        cur_b = bool(self.flags.get(fname, False))
+                        prev_b = self._last_flag_event_states.get(fname)
+                        self._last_flag_event_states[fname] = cur_b
+                        if prev_b is False and cur_b is True:
+                            triggered_thresholds.append(
+                                (on_true, {"event": on_true, "flag": fname, "value": True}, dict(self.state))
+                            )
+
             on_event_cb = getattr(self, "on_event", None)
             if callable(on_event_cb):
                 for ev_name, raw_ev, st_snap in triggered_thresholds:
@@ -784,6 +804,19 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                                             entry[out_k] = _extract_path(item, sub_path)
                                         mapped.append(entry)
                                     self.state[state_key] = mapped
+                            elif "contains_any" in fspec and "path" in fspec:
+                                raw_list = _extract_path(cdata, fspec["path"]) or []
+                                needles = [str(n).lower() for n in (fspec.get("contains_any") or []) if n]
+                                item_field = str(fspec.get("item_field") or "").strip()
+                                matched = False
+                                if isinstance(raw_list, list) and needles:
+                                    for elem in raw_list:
+                                        val_s = str(elem.get(item_field, "") if (isinstance(elem, dict) and item_field) else elem).lower()
+                                        if any(nd in val_s for nd in needles):
+                                            matched = True
+                                            break
+                                self.state[state_key] = matched
+                                self.flags[state_key] = matched
                             elif "path" in fspec:
                                 val = _extract_path(cdata, fspec["path"])
                                 if val is not None:
@@ -1272,10 +1305,31 @@ class DeclarativeFileTelemetryAdapter(BaseTelemetryAdapter):
                 for fkey, label_pair in summary_flag_labels.items():
                     if isinstance(label_pair, dict):
                         lbl = label_pair.get("label", fkey)
-                        val_txt = label_pair.get("on", "ON") if fl.get(fkey) else label_pair.get("off", "OFF")
+                        is_on = bool(fl.get(fkey))
+                        suppress_when = label_pair.get("suppress_on_when_any")
+                        if is_on and isinstance(suppress_when, list) and any(fl.get(sf) for sf in suppress_when):
+                            is_on = False
+                        val_txt = label_pair.get("on", "ON") if is_on else label_pair.get("off", "OFF")
                         flag_parts.append(f"{lbl}: {val_txt}")
                 if flag_parts:
                     lines.append("- Systems: " + " | ".join(flag_parts))
+
+            # Optional compact loadout / installed-capabilities summary (from summary_config.capability_labels)
+            cap_labels = (self._tel_cfg.get("summary_config") or {}).get("capability_labels") or {}
+            if isinstance(cap_labels, dict) and cap_labels and any(k in fl for k in cap_labels):
+                equipped = [str(lbl) for k, lbl in cap_labels.items() if fl.get(k)]
+                missing = [str(lbl) for k, lbl in cap_labels.items() if k in fl and not fl.get(k)]
+                cap_parts = []
+                if equipped:
+                    cap_parts.append("Equipped: " + ", ".join(equipped))
+                if missing:
+                    cap_parts.append("Not Installed: " + ", ".join(missing))
+                if cap_parts:
+                    lines.append("- Loadout: " + " | ".join(cap_parts))
+
+            tel_notes = str((self._tel_cfg.get("summary_config") or {}).get("telemetry_notes") or "").strip()
+            if tel_notes:
+                lines.append(f"- Telemetry Note: {tel_notes}")
 
             if st.get("cargo_count") is not None or st.get("cargo_items") is not None or st.get("pips") is not None:
                 extra_parts = []

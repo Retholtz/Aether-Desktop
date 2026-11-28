@@ -71,3 +71,5 @@ Installer/Prereqs/*.exe
 Installer/*.msi
 Installer/*.exe
 Installer/*.wixpdb
+
+models/stt/

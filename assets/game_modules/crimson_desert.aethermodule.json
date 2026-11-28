@@ -19,17 +19,32 @@
     "hud_bars": [
       {
         "name": "health",
-        "bbox_pct": [0.04, 0.05, 0.18, 0.015],
+        "bbox_pct": [
+          0.04,
+          0.05,
+          0.18,
+          0.015
+        ],
         "color_profile": "red"
       },
       {
         "name": "stamina",
-        "bbox_pct": [0.04, 0.072, 0.15, 0.012],
+        "bbox_pct": [
+          0.04,
+          0.072,
+          0.15,
+          0.012
+        ],
         "color_profile": "green"
       },
       {
         "name": "spirit",
-        "bbox_pct": [0.04, 0.092, 0.14, 0.012],
+        "bbox_pct": [
+          0.04,
+          0.092,
+          0.14,
+          0.012
+        ],
         "color_profile": "yellow"
       }
     ],
@@ -44,5 +59,11 @@
         "prompt": "Co-pilot alert: Spirit energy depleted. Mention briefly in 6 words."
       }
     }
+  },
+  "ui_capabilities": {
+    "economy_mode": true,
+    "multiple_main_characters": true,
+    "chat_window": [],
+    "target_scan": false
   }
 }

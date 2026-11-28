@@ -405,17 +405,19 @@ class AudioPipeline:
             self.ptt_active = active
             logger.info(f"[AUDIO] PTT state transition: {was_active} -> {active} (mode={self.mode})")
             if active and not was_active:
-                # PTT pressed: begin speech capture immediately, capturing rolling pre-roll audio
+                # PTT pressed: keep only ~200-250ms (4 frames) of rolling pre-roll so we catch
+                # the start of the user's voice without baking 1.3s of nearby room chatter onto the clip.
+                ptt_preroll = list(self._preroll_frames[-4:]) if self._preroll_frames else []
                 self._was_ptt_utterance = True
-                for pf in self._preroll_frames:
+                for pf in ptt_preroll:
                     self._queue_put(self.input_queue, pf)
                     self._streamed_to_input_queue = True
                 if not self._is_in_speech:
                     self._is_in_speech = True
-                    self._speech_frames = list(self._preroll_frames)
+                    self._speech_frames = ptt_preroll
                 else:
-                    if self._preroll_frames:
-                        self._speech_frames = list(self._preroll_frames) + self._speech_frames
+                    if ptt_preroll:
+                        self._speech_frames = ptt_preroll + self._speech_frames
                 self._preroll_frames.clear()
                 self._utterance_peak_rms = 0.0
                 self._silence_count = 0
@@ -538,10 +540,11 @@ class AudioPipeline:
                 self._was_ptt_utterance = True
                 if not self._is_in_speech:
                     self._is_in_speech = True
-                    for pf in self._preroll_frames:
+                    ptt_preroll = list(self._preroll_frames[-4:]) if self._preroll_frames else []
+                    for pf in ptt_preroll:
                         self._queue_put(self.input_queue, pf)
                         self._streamed_to_input_queue = True
-                    self._speech_frames = list(self._preroll_frames)
+                    self._speech_frames = ptt_preroll
                     self._preroll_frames.clear()
                     self._utterance_peak_rms = rms
                     if self.on_speech_state:

@@ -718,6 +718,7 @@ async function loadVoicesUI(config) {
 // Audio Ducking UI Integration
 async function loadAudioDuckingUI() {
   const toggle = document.getElementById('ducking-toggle');
+  const listenToggle = document.getElementById('ducking-listening-toggle');
   const slider = document.getElementById('ducking-slider');
   const numInput = document.getElementById('ducking-input');
   const valDisplay = document.getElementById('ducking-val-display');
@@ -734,7 +735,8 @@ async function loadAudioDuckingUI() {
     if (window.pywebview && window.pywebview.api && window.pywebview.api.update_audio_ducking_settings) {
       const isEnabled = toggle ? toggle.checked : true;
       const pct = slider ? parseInt(slider.value, 10) : 60;
-      window.pywebview.api.update_audio_ducking_settings(isEnabled, pct);
+      const onListen = listenToggle ? listenToggle.checked : false;
+      window.pywebview.api.update_audio_ducking_settings(isEnabled, pct, onListen);
     }
   }
 
@@ -758,12 +760,20 @@ async function loadAudioDuckingUI() {
     toggle.addEventListener('change', saveDuckingSettings);
   }
 
+  if (listenToggle && !listenToggle.dataset.wiredDucking) {
+    listenToggle.dataset.wiredDucking = "1";
+    listenToggle.addEventListener('change', saveDuckingSettings);
+  }
+
   if (typeof window !== "undefined" && window.pywebview && window.pywebview.api && window.pywebview.api.get_audio_ducking_settings) {
     try {
       const cfg = await window.pywebview.api.get_audio_ducking_settings();
       if (cfg) {
         if (toggle && cfg.enabled !== undefined) {
           toggle.checked = Boolean(cfg.enabled);
+        }
+        if (listenToggle && cfg.duck_on_listening !== undefined) {
+          listenToggle.checked = Boolean(cfg.duck_on_listening);
         }
         if (cfg.duck_percentage !== undefined) {
           syncDuckingUI(cfg.duck_percentage);

@@ -119,6 +119,23 @@
           
           <!-- LEFT SIDEBAR: GAME SELECTOR -->
           <aside class="games-sidebar">
+            <div id="local-stt-sidebar-card" style="padding: 10px 12px; border-bottom: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 6px;">
+              <button
+                type="button"
+                id="btn-download-local-stt"
+                class="btn-primary-sm"
+                style="width: 100%; font-size: 11.5px; padding: 6px 8px; display: flex; align-items: center; justify-content: center; gap: 6px;"
+                title="Downloads the optional offline CPU speech-to-text engine (NVIDIA Parakeet, ~482 MB) into AppData for fast, zero-GPU-impact Game Mode voice commands. Survives Aether updates."
+              >
+                ⬇ Download Local Game STT
+              </button>
+              <div id="local-stt-progress-wrap" style="display: none; width: 100%; height: 4px; background: rgba(255,255,255,0.10); border-radius: 3px; overflow: hidden;">
+                <div id="local-stt-progress-bar" style="width: 0%; height: 100%; background: #3b82f6; transition: width 0.25s ease;"></div>
+              </div>
+              <div id="local-stt-status-badge" style="font-size: 11px; text-align: center; color: #94a3b8; letter-spacing: 0.2px;">
+                Checking local STT...
+              </div>
+            </div>
             <div class="sidebar-header" style="display: flex; justify-content: space-between; align-items: center;">
               <h4>LINKED GAMES</h4>
               <button type="button" id="btn-add-game" class="btn-primary-sm" title="Add a new game">+ Add</button>
@@ -207,13 +224,13 @@
                   <!-- Row A: Callsign & Protagonist Matching -->
                   <div class="game-settings-row">
                     <div class="game-callsign-wrap" style="margin-left: 0; flex-wrap: wrap;">
-                      <label class="game-multi-char-label" for="chk-game-multiple-characters" title="When ON, Aether uses screen vision to match the active protagonist from your semicolon-separated callsigns instead of picking randomly.">
-                        <input type="checkbox" id="chk-game-multiple-characters" />
-                        <span>Multiple Main Characters</span>
-                      </label>
                       <label class="game-multi-char-label" for="chk-game-economy-mode" title="Toggles between a live open WebSocket (lowest latency) and a cost-effective cached pipeline that significantly reduces API usage at the cost of a small amount of response latency.">
                         <input type="checkbox" id="chk-game-economy-mode" />
                         <span>Economy Mode</span>
+                      </label>
+                      <label class="game-multi-char-label" for="chk-game-multiple-characters" title="When ON, Aether uses screen vision to match the active protagonist from your semicolon-separated callsigns instead of picking randomly.">
+                        <input type="checkbox" id="chk-game-multiple-characters" />
+                        <span>Multiple Main Characters</span>
                       </label>
                       <label for="input-game-callsign" title="Optional in-game callsign(s) separated by ';' (e.g. Michael; Captain; Ace). Leave blank for no callsign.">Callsign:</label>
                       <input type="text" id="input-game-callsign" class="hud-select game-callsign-input" placeholder="Blank (none) or e.g. Michael; Captain" title="Optional in-game callsign(s) separated by ';' (e.g. Michael; Captain; Ace). Leave blank for no callsign." />
@@ -282,6 +299,24 @@
                     </div>
                     <textarea id="textarea-game-copilot-personality" class="modal-input" rows="2" style="width: 100%; resize: vertical; font-size: 0.8rem; line-height: 1.4;" placeholder="Optional custom co-pilot personality (free text) — e.g. Dry humor, playful banter, observant wingman, concise tactical callouts..."></textarea>
 
+                    <!-- Per-Game Action Confirmations (Separate from Chit-Chat) -->
+                    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 8px; padding-top: 10px; border-top: 1px solid rgba(148, 163, 184, 0.12); width: 100%;">
+                      <span class="game-setting-label" style="min-width: auto;" title="Per-game setting controlling how Aether confirms actions &amp; commands (separate from Chit-Chat). Can also be changed by voice: 'silent confirmations', 'succinct confirmations', or 'verbose confirmations'.">Confirmations:</span>
+                      <label class="game-multi-char-label" for="radio-game-conf-silent" title="Silent: executes commands silently with no confirmation (lowest cost). Only speaks if Aether has a question, hits an error/snag, or you ask a question.">
+                        <input type="radio" name="gameConfirmationLevel" id="radio-game-conf-silent" value="silent" />
+                        <span>🔇 Silent</span>
+                      </label>
+                      <label class="game-multi-char-label" for="radio-game-conf-succinct" title="Succinct: brief 1-line or 1-word confirmations (e.g. 'FSD engaged.', 'Done.').">
+                        <input type="radio" name="gameConfirmationLevel" id="radio-game-conf-succinct" value="succinct" />
+                        <span>⚡ Succinct</span>
+                      </label>
+                      <label class="game-multi-char-label" for="radio-game-conf-verbose" title="Verbose: full conversational co-pilot confirmations and banter.">
+                        <input type="radio" name="gameConfirmationLevel" id="radio-game-conf-verbose" value="verbose" checked />
+                        <span>🗣️ Verbose</span>
+                      </label>
+                      <span id="confirmation-level-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
+                    </div>
+
                     <!-- Companion Chit-Chat Controls -->
                     <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 8px; padding-top: 10px; border-top: 1px solid rgba(148, 163, 184, 0.12); width: 100%;">
                       <div class="game-setting-field">
@@ -323,36 +358,43 @@
                         <span>🧭 Relevant Info</span>
                       </label>
                     </div>
-                    <!-- In-Game Chat Window Channel Reactions -->
-                    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 4px; width: 100%;">
+                    <!-- In-Game Chat Window Channel Reactions (dynamically shown per game module ui_capabilities) -->
+                    <div id="game-chat-window-row" style="display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 4px; width: 100%;">
                       <span class="game-setting-label" style="min-width: auto;" title="Select which in-game chat channels Aether summarizes aloud. Unchecked channels stay silent to minimize chatter.">Chat Window:</span>
-                      <label class="game-multi-char-label" for="chk-game-chat-player" title="Summarize direct, wing/party, and player-to-player chat messages aloud.">
+                      <label class="game-multi-char-label" data-chat-channel="player" for="chk-game-chat-player" title="Summarize direct, wing/party, and player-to-player chat messages aloud.">
                         <input type="checkbox" id="chk-game-chat-player" checked />
                         <span>👤 Player</span>
                       </label>
-                      <label class="game-multi-char-label" for="chk-game-chat-squadron" title="Summarize squadron, guild, or clan channel messages aloud.">
+                      <label class="game-multi-char-label" data-chat-channel="squadron" for="chk-game-chat-squadron" title="Summarize squadron, guild, or clan channel messages aloud.">
                         <input type="checkbox" id="chk-game-chat-squadron" checked />
                         <span>🛡️ Squadron / Guild</span>
                       </label>
-                      <label class="game-multi-char-label" for="chk-game-chat-local" title="Summarize local area / instance chat messages aloud.">
+                      <label class="game-multi-char-label" data-chat-channel="local" for="chk-game-chat-local" title="Summarize local area / instance chat messages aloud.">
                         <input type="checkbox" id="chk-game-chat-local" />
                         <span>📍 Local</span>
                       </label>
-                      <label class="game-multi-char-label" for="chk-game-chat-system" title="Summarize system-wide or zone-wide public chat messages aloud.">
+                      <label class="game-multi-char-label" data-chat-channel="system" for="chk-game-chat-system" title="Summarize system-wide or zone-wide public chat messages aloud.">
                         <input type="checkbox" id="chk-game-chat-system" />
                         <span>🌐 System / Zone</span>
                       </label>
-                      <label class="game-multi-char-label" for="chk-game-chat-npc" title="React to NPC hails, station controllers, and ambient automated messages.">
+                      <label class="game-multi-char-label" data-chat-channel="npc" for="chk-game-chat-npc" title="React to NPC hails, station controllers, and ambient automated messages.">
                         <input type="checkbox" id="chk-game-chat-npc" />
                         <span>🤖 NPC</span>
                       </label>
-                      <label class="game-multi-char-label" for="chk-game-chat-translate" title="Automatically translate foreign-language player chat messages into English when summarizing aloud.">
+                      <label class="game-multi-char-label" id="lbl-game-ship-scan" for="chk-game-ship-scan" title="Comment on scanned NPC or player ships (name, ship type, wanted status, bounty, shields/hull).">
+                        <input type="checkbox" id="chk-game-ship-scan" />
+                        <span id="lbl-game-ship-scan-text">🎯 Ship Scan</span>
+                      </label>
+                      <label class="game-multi-char-label" data-chat-channel="translate" for="chk-game-chat-translate" title="Automatically translate foreign-language player chat messages into English when summarizing aloud.">
                         <input type="checkbox" id="chk-game-chat-translate" checked />
                         <span>🌍 Translate to English</span>
                       </label>
                     </div>
                   </div>
                 </section>
+
+                <!-- Optional Per-Game Custom Panel Slot (mounted from game_modules/<game_id>/panel.html) -->
+                <div id="game-custom-panel-slot" style="display: none; margin-top: 16px;"></div>
 
                 <!-- Special Instructions / Setup Notes Card -->
                 <section class="game-card" id="card-game-special-instructions" style="margin-top: 16px;">
@@ -1662,22 +1704,40 @@
                   </div>
                   <span class="input-hint">Select how your keypress controls the microphone.</span>
 
-                  <div style="margin-top: 10px;">
-                    <label style="display: block; margin-bottom: 5px;">PTT Keybind (Global Hotkey)</label>
-                    <div class="keybind-recorder-container">
-                      <button type="button" id="pttKeybindBtn" class="hud-btn-keybind" title="Click to assign a keybind">
-                        <span id="pttKeybindDisplay">Space</span>
-                      </button>
-                      <button type="button" id="pttKeybindResetBtn" class="hud-btn-ghost sm" title="Reset to default (Space)">RESET</button>
+                  <div style="margin-top: 10px; display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; justify-content: space-between;">
+                    <div style="flex: 1 1 240px;">
+                      <label style="display: block; margin-bottom: 5px;">PTT Keybind (Global Hotkey)</label>
+                      <div class="keybind-recorder-container">
+                        <button type="button" id="pttKeybindBtn" class="hud-btn-keybind" title="Click to assign a keyboard or Mouse4/Mouse5 keybind">
+                          <span id="pttKeybindDisplay">Space</span>
+                        </button>
+                        <button type="button" id="pttKeybindResetBtn" class="hud-btn-ghost sm" title="Reset keyboard keybind to default (Space)">RESET</button>
+                      </div>
+                      <span class="input-hint" id="pttKeybindHint">Always active in PTT mode. Click and press any key or Mouse4/Mouse5 side button.</span>
                     </div>
-                    <div class="ptt-quick-binds" style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px;">
-                      <button type="button" class="hud-btn-ghost sm ptt-quick-bind-btn" data-ptt-key="Mouse4" data-ptt-display="Mouse4 (Side Back)" data-ptt-vk="5">🖱️ Mouse4</button>
-                      <button type="button" class="hud-btn-ghost sm ptt-quick-bind-btn" data-ptt-key="Mouse5" data-ptt-display="Mouse5 (Side Forward)" data-ptt-vk="6">🖱️ Mouse5</button>
-                      <button type="button" class="hud-btn-ghost sm ptt-quick-bind-btn" data-ptt-key="Gamepad_LB" data-ptt-display="Gamepad LB" data-ptt-vk="0">🎮 Gamepad LB</button>
-                      <button type="button" class="hud-btn-ghost sm ptt-quick-bind-btn" data-ptt-key="Gamepad_RB" data-ptt-display="Gamepad RB" data-ptt-vk="0">🎮 Gamepad RB</button>
-                      <button type="button" class="hud-btn-ghost sm ptt-quick-bind-btn" data-ptt-key="Gamepad_LS" data-ptt-display="Gamepad LS" data-ptt-vk="0">🎮 Gamepad LS</button>
+
+                    <div style="flex: 1 1 240px;">
+                      <label style="display: block; margin-bottom: 5px;">PTT Controller Binding</label>
+                      <div class="keybind-recorder-container">
+                        <button type="button" id="pttControllerBindBtn" class="hud-btn-keybind" title="Click to bind any Controller or HOTAS button alongside your keyboard keybind">
+                          <span id="pttControllerBindDisplay">Not Set</span>
+                        </button>
+                        <button type="button" id="pttControllerClearBtn" class="hud-btn-ghost sm" title="Clear controller/HOTAS PTT binding">CLEAR</button>
+                      </div>
+                      <span class="input-hint" id="pttControllerHint">Optional. Works alongside your keyboard PTT with any Gamepad or HOTAS stick/throttle.</span>
                     </div>
-                    <span class="input-hint" id="pttKeybindHint">Click the keybind button and press any key, Mouse4/Mouse5 side button, or pick a Gamepad button above. Works globally across all apps &amp; games.</span>
+                  </div>
+                </div>
+
+                <!-- Controller / HOTAS PTT Button Capture Modal -->
+                <div id="pttControllerCaptureModal" style="display: none; position: fixed; inset: 0; z-index: 9999; background: rgba(6, 10, 18, 0.78); backdrop-filter: blur(4px); align-items: center; justify-content: center;">
+                  <div style="background: #131b2e; border: 1px solid rgba(56, 189, 248, 0.45); border-radius: 12px; padding: 24px 28px; max-width: 380px; width: 90%; text-align: center; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);">
+                    <div style="font-size: 2rem; margin-bottom: 8px;">🎮</div>
+                    <h3 style="margin: 0 0 8px 0; font-size: 1.05rem; color: #f1f5f9;">Press Controller Button Now</h3>
+                    <p id="pttControllerCaptureStatus" style="margin: 0 0 18px 0; font-size: 0.84rem; color: #94a3b8; line-height: 1.45;">
+                      Press any button on your Gamepad or HOTAS stick/throttle to bind it to Push-to-Talk...
+                    </p>
+                    <button type="button" id="pttControllerCaptureCancelBtn" class="hud-btn-ghost sm">Cancel</button>
                   </div>
                 </div>
 
@@ -1750,10 +1810,14 @@
                     <label for="ducking-slider">Audio Ducking</label>
                     <span id="ducking-val-display" class="badge slider-val">-60%</span>
                   </div>
-                  <div style="margin-bottom: 8px;">
+                  <div style="margin-bottom: 8px; display: flex; flex-wrap: wrap; gap: 16px; align-items: center;">
                     <label class="hud-checkbox">
                       <input type="checkbox" id="ducking-toggle" checked>
                       <span>Enable Background Audio Ducking</span>
+                    </label>
+                    <label class="hud-checkbox" title="When checked, also lowers background audio while you are speaking (PTT/listening). Leave unchecked for headset/mic setups so ducking only engages while Aether speaks.">
+                      <input type="checkbox" id="ducking-listening-toggle">
+                      <span>On when listening</span>
                     </label>
                   </div>
                   <div style="display: flex; align-items: center; gap: 12px;">

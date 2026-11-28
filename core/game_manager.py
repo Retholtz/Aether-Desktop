@@ -2409,10 +2409,54 @@ class GameManager:
             "custom_personality": str(profile.get("copilot_personality") or ""),
         }
 
+    def get_confirmation_level(self, game_id: Optional[str] = None) -> str:
+        """Returns the per-game Action Confirmation level ('silent' | 'succinct' | 'verbose')."""
+        gid = str(game_id or (self.data or {}).get("active_profile") or "").strip()
+        prof = self.get_profile(gid) if gid else None
+        lvl = str((prof or {}).get("confirmation_level") or "verbose").strip().lower()
+        return lvl if lvl in ("silent", "succinct", "verbose") else "verbose"
+
+    def set_confirmation_level(self, game_id: Optional[str] = None, level: Optional[str] = None) -> Dict[str, Any]:
+        """Persists the per-game Action Confirmation level into that game's profile."""
+        # Support both set_confirmation_level(game_id, level) and legacy single-arg set_confirmation_level(level)
+        if level is None and str(game_id or "").strip().lower() in ("silent", "succinct", "verbose"):
+            level = game_id
+            game_id = None
+        gid = str(game_id or (self.data or {}).get("active_profile") or "").strip()
+        prof = self.get_profile(gid) if gid else None
+        if not isinstance(prof, dict):
+            return {"success": False, "error": f"Game profile '{gid}' not found."}
+        norm = str(level or "verbose").strip().lower()
+        if norm not in ("silent", "succinct", "verbose"):
+            norm = "verbose"
+        with self._lock:
+            prof["confirmation_level"] = norm
+            self._save_profiles(self.data, target_game_id=gid)
+        return {"success": True, "game_id": gid, "level": norm}
+
     def build_copilot_personality_directive(self, profile: Dict[str, Any]) -> str:
         """Builds an engaging, non-rote personality & adaptive-pacing directive for Game Mode."""
         vibe = str((profile or {}).get("copilot_vibe") or "witty").strip().lower()
         custom = str((profile or {}).get("copilot_personality") or "").strip()
+        conf_level = str((profile or {}).get("confirmation_level") or "verbose").strip().lower()
+        if conf_level not in ("silent", "succinct", "verbose"):
+            conf_level = "verbose"
+
+        conf_block = ""
+        if conf_level == "silent":
+            conf_block = (
+                "\nACTION CONFIRMATION LEVEL — SILENT (HIGHEST PRIORITY — OBEY STRICTLY):\n"
+                "- When the player gives an action/command (flight control, routing, docking, UI task, media, macro, etc.) "
+                "and it succeeds cleanly with no error or ambiguity, respond with ONLY the exact token `[SILENT_OK]` (do NOT speak a confirmation!).\n"
+                "- ONLY speak aloud if: (1) you need to ask the player a clarifying question (e.g. 'How much do you need?' or 'Option A or Option B?'), "
+                "(2) the action failed or hit a snag/missing module, or (3) the player explicitly asked you an informational question.\n"
+            )
+        elif conf_level == "succinct":
+            conf_block = (
+                "\nACTION CONFIRMATION LEVEL — SUCCINCT (HIGHEST PRIORITY — OBEY STRICTLY):\n"
+                "- Keep ALL action confirmations ultra-brief: strictly ONE short phrase or ONE word (e.g. 'FSD engaged.', 'Course plotted.', 'Docking requested.', 'Done.').\n"
+                "- Only expand to 1-2 short sentences when answering a direct question or explaining an error/choice.\n"
+            )
 
         vibe_descriptions = {
             "witty": (
@@ -2445,6 +2489,8 @@ class GameManager:
             if custom
             else ""
         )
+        if conf_block:
+            custom_block = f"{custom_block}{conf_block}"
 
         return (
             "=== CO-PILOT VOICE, ANTI-ROTE VARIETY & CONVERSATIONAL FLOW ===\n"
@@ -2819,6 +2865,7 @@ class GameManager:
                 "chat_local": False,
                 "chat_system": False,
                 "chat_npc": False,
+                "ship_scan": False,
                 "chat_squadron": True,
                 "chat_player": True,
                 "chat_translate": True,
@@ -2837,6 +2884,7 @@ class GameManager:
             "chat_local": bool(profile.get("chitchat_chat_local", False)),
             "chat_system": bool(profile.get("chitchat_chat_system", False)),
             "chat_npc": bool(profile.get("chitchat_chat_npc", False)),
+            "ship_scan": bool(profile.get("chitchat_ship_scan", False)),
             "chat_squadron": bool(profile.get("chitchat_chat_squadron", True)),
             "chat_player": bool(profile.get("chitchat_chat_player", True)),
             "chat_translate": bool(profile.get("chitchat_chat_translate", True)),
@@ -2858,6 +2906,7 @@ class GameManager:
         chat_squadron: bool = True,
         chat_player: bool = True,
         chat_translate: bool = True,
+        ship_scan: bool = False,
     ) -> Dict[str, Any]:
         profile = self.get_profile(game_id)
         if not profile:
@@ -2875,6 +2924,7 @@ class GameManager:
         profile["chitchat_chat_local"] = bool(chat_local)
         profile["chitchat_chat_system"] = bool(chat_system)
         profile["chitchat_chat_npc"] = bool(chat_npc)
+        profile["chitchat_ship_scan"] = bool(ship_scan)
         profile["chitchat_chat_squadron"] = bool(chat_squadron)
         profile["chitchat_chat_player"] = bool(chat_player)
         profile["chitchat_chat_translate"] = bool(chat_translate)
@@ -2891,6 +2941,7 @@ class GameManager:
             "chat_local": bool(chat_local),
             "chat_system": bool(chat_system),
             "chat_npc": bool(chat_npc),
+            "ship_scan": bool(ship_scan),
             "chat_squadron": bool(chat_squadron),
             "chat_player": bool(chat_player),
             "chat_translate": bool(chat_translate),

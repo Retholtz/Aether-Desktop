@@ -181,6 +181,136 @@ def evaluate_condition(condition_str: str, state_flags: Dict[str, Any]) -> bool:
         return True
 
 
+def _extract_profile_npc_names(profile: Dict[str, Any], state_flags: Dict[str, Any]) -> List[str]:
+    """
+    Game-agnostic helper extracting active NPC / crew names from:
+    1. Live telemetry `state_flags.get('crew_name')` (e.g. CrewAssign / companion events), and
+    2. Per-game Memory entries in the `NPC / Crew` category (`profile['game_memories']`).
+    Returns a deduplicated list of display-cased names and single-word tokens (e.g. 'Stark').
+    """
+    names: List[str] = []
+    seen: set = set()
+
+    def _add(raw_name: str):
+        clean = str(raw_name or "").strip().strip(".,!?;:\"'()")
+        if not clean or len(clean) < 2 or len(clean) > 40:
+            return
+        low = clean.lower()
+        if low not in seen:
+            seen.add(low)
+            names.append(clean)
+        parts = [p.strip(".,!?;:\"'()") for p in clean.split() if len(p.strip(".,!?;:\"'()")) >= 3]
+        for p in parts:
+            pl = p.lower()
+            if pl not in seen and pl not in ("npc", "crew", "pilot", "hired", "fighter", "companion", "the", "our", "my"):
+                seen.add(pl)
+                names.append(p)
+
+    crew_val = state_flags.get("crew_name") if isinstance(state_flags, dict) else None
+    if isinstance(crew_val, str) and crew_val.strip():
+        _add(crew_val)
+
+    mems = profile.get("game_memories") if isinstance(profile, dict) else None
+    if isinstance(mems, list):
+        for m in mems:
+            if not isinstance(m, dict):
+                continue
+            cat = str(m.get("category") or "").lower()
+            if not any(k in cat for k in ("npc", "crew", "companion", "wing", "pilot")):
+                continue
+            fact = str(m.get("fact") or m.get("text") or "").strip()
+            if not fact:
+                continue
+            # Extract leading name before delimiter (e.g. "Stark - hired NPC fighter pilot" or "Stark: pilot")
+            m_lead = re.match(r"^([A-Za-z][A-Za-z0-9'\-]{1,24}(?:\s+[A-Za-z][A-Za-z0-9'\-]{1,24})?)\s*(?:[-:—(]|\bis\b|\bpilots\b|\bflies\b)", fact)
+            if m_lead:
+                _add(m_lead.group(1))
+            elif len(fact.split()) <= 3:
+                _add(fact)
+            else:
+                # Fallback: capitalized proper-noun tokens inside NPC/Crew memory facts
+                for tok in re.findall(r"\b[A-Z][a-z]{2,20}\b", fact):
+                    if tok.lower() not in ("the", "hired", "crew", "pilot", "fighter", "ship", "npc", "commander", "captain", "member", "active"):
+                        _add(tok)
+    return names
+
+
+def _substitute_npc_template(seq_item: Any, npc_name: str) -> Any:
+    """Shallow-clones a sequence definition and replaces `{npc_name}` in ack and step goals."""
+    if not isinstance(seq_item, dict) or not npc_name:
+        return seq_item
+    cloned = dict(seq_item)
+    if isinstance(cloned.get("ack"), str):
+        cloned["ack"] = cloned["ack"].replace("{npc_name}", npc_name)
+    if isinstance(cloned.get("condition_skip_ack"), str):
+        cloned["condition_skip_ack"] = cloned["condition_skip_ack"].replace("{npc_name}", npc_name)
+    if isinstance(cloned.get("description"), str):
+        cloned["description"] = cloned["description"].replace("{npc_name}", npc_name)
+    steps = cloned.get("steps")
+    if isinstance(steps, list):
+        new_steps = []
+        for st in steps:
+            if isinstance(st, dict):
+                st_c = dict(st)
+                if isinstance(st_c.get("goal"), str):
+                    st_c["goal"] = st_c["goal"].replace("{npc_name}", npc_name)
+                if isinstance(st_c.get("target"), str):
+                    st_c["target"] = st_c["target"].replace("{npc_name}", npc_name)
+                new_steps.append(st_c)
+            else:
+                new_steps.append(st)
+        cloned["steps"] = new_steps
+    return cloned
+
+
+def _fuzzy_match_phrase(clean: str, candidates: Dict[str, Any], threshold: float = 0.80) -> Optional[Tuple[str, Any, float]]:
+    """
+    Game-agnostic phonetic/fuzzy fallback for short cockpit voice commands (<= 6 words).
+    Catches minor single-word STT slips (e.g. 'night version' -> 'night vision',
+    'engage home shift drive' -> 'engage frame shift drive') without misfiring on
+    longer conversational questions.
+    """
+    if not clean or len(clean) > 48:
+        return None
+    words = clean.split()
+    if len(words) > 6 or len(clean) < 4:
+        return None
+
+    best_key = None
+    best_val = None
+    best_score = 0.0
+    for key, val in candidates.items():
+        k_low = str(key or "").lower().strip()
+        if not k_low or abs(len(k_low) - len(clean)) > max(6, len(k_low) // 2):
+            continue
+        k_words = k_low.split()
+        # Require same or adjacent word count to prevent partial-phrase collisions
+        if abs(len(k_words) - len(words)) > 1:
+            continue
+        score = difflib.SequenceMatcher(None, clean, k_low).ratio()
+        if score >= threshold and score > best_score:
+            # For multi-word phrases, require at least half the words to align closely (>= 0.65),
+            # or an exact word match with a phonetic neighbor (>= 0.55) when overall ratio >= 0.80
+            if len(k_words) >= 2:
+                aligned = sum(
+                    1 for kw in k_words
+                    if max((difflib.SequenceMatcher(None, kw, uw).ratio() for uw in words), default=0.0) >= 0.65
+                )
+                exact_hits = sum(1 for kw in k_words if kw in words)
+                near_hits = sum(
+                    1 for kw in k_words
+                    if max((difflib.SequenceMatcher(None, kw, uw).ratio() for uw in words), default=0.0) >= 0.55
+                )
+                if aligned < max(1, (len(k_words) + 1) // 2) and not (exact_hits >= 1 and near_hits >= len(k_words)):
+                    continue
+            best_score = score
+            best_key = k_low
+            best_val = val
+    if best_key is not None:
+        return best_key, best_val, best_score
+    return None
+
+
 def _resolve_bind_entry(phrase: str, profile: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     clean = str(phrase or "").lower().strip()
     if not clean:
@@ -190,13 +320,24 @@ def _resolve_bind_entry(phrase: str, profile: Dict[str, Any]) -> Optional[Dict[s
     entry = actions.get(clean) or keybinds.get(clean)
     if entry:
         return entry
+    alias_map: Dict[str, Any] = {}
     for name, item in {**actions, **keybinds}.items():
         if not isinstance(item, dict):
             continue
+        n_low = str(name).lower().strip()
+        alias_map[n_low] = item
         aliases = [str(a).lower().strip() for a in (item.get("aliases") or [])]
+        for a in aliases:
+            if a:
+                alias_map[a] = item
         act_id = str(item.get("action_id") or "").lower().strip()
-        if clean == str(name).lower().strip() or clean in aliases or (act_id and clean == act_id):
+        if clean == n_low or clean in aliases or (act_id and clean == act_id):
             return item
+    fuzzy = _fuzzy_match_phrase(clean, alias_map, threshold=0.80)
+    if fuzzy:
+        matched_k, matched_item, score = fuzzy
+        logger.info(f"[MACRO FUZZY] Matched '{clean}' -> keybind '{matched_k}' (score={score:.2f})")
+        return matched_item
     return None
 
 
@@ -262,10 +403,38 @@ class MacroRunner:
         # the first variant whose `condition` is satisfied by current `state_flags`, then an
         # unconditional match, falling back to the first match so `condition_skip_ack` still fires.
         matched_candidates: List[Tuple[str, Any]] = []
+        seq_alias_map: Dict[str, Tuple[str, Any]] = {}
+        npc_names = _extract_profile_npc_names(profile, state_flags)
+        default_npc_display = npc_names[0] if npc_names else "your NPC crew"
+
         for seq_name, item in merged_sequences.items():
             sname_low = str(seq_name).lower().strip()
-            aliases = [str(a).lower().strip() for a in (item.get("aliases") or [])] if isinstance(item, dict) else []
-            if sname_low == clean_phrase or clean_phrase in aliases:
+            raw_aliases = [str(a).lower().strip() for a in (item.get("aliases") or [])] if isinstance(item, dict) else []
+            expanded_aliases: List[Tuple[str, Any]] = []
+            for a in raw_aliases:
+                if not a:
+                    continue
+                if "{npc_name}" in a:
+                    for n_disp in npc_names:
+                        exp = a.replace("{npc_name}", n_disp.lower())
+                        expanded_aliases.append((exp, _substitute_npc_template(item, n_disp)))
+                else:
+                    expanded_aliases.append((a, _substitute_npc_template(item, default_npc_display)))
+
+            item_default = _substitute_npc_template(item, default_npc_display)
+            seq_alias_map[sname_low] = (sname_low, item_default)
+            if sname_low == clean_phrase:
+                matched_candidates.append((sname_low, item_default))
+            for exp_alias, exp_item in expanded_aliases:
+                seq_alias_map[exp_alias] = (sname_low, exp_item)
+                if clean_phrase == exp_alias:
+                    matched_candidates.append((sname_low, exp_item))
+
+        if not matched_candidates and seq_alias_map:
+            fuzzy_seq = _fuzzy_match_phrase(clean_phrase, seq_alias_map, threshold=0.80)
+            if fuzzy_seq:
+                matched_alias, (sname_low, item), score = fuzzy_seq
+                logger.info(f"[MACRO FUZZY] Matched '{clean_phrase}' -> sequence '{sname_low}' via '{matched_alias}' (score={score:.2f})")
                 matched_candidates.append((sname_low, item))
 
         seq_def = None

@@ -32,6 +32,10 @@ if os.path.isdir("scripts/library"):
 if os.path.isfile("models/wespeaker_en_voxceleb_CAM++.onnx"):
     datas.append(("models/wespeaker_en_voxceleb_CAM++.onnx", "models"))
 
+# Local CPU Game Mode STT (NVIDIA Parakeet TDT 0.6B v2 int8, ~482 MB) is downloaded on-demand
+# into persistent AppData via the Games tab "Download Local Game STT" button so installer
+# and update packages stay lean (~100 MB) and weights persist across Aether updates.
+
 if os.path.isdir("assets/game_modules"):
     datas.append(("assets/game_modules", "assets/game_modules"))
 

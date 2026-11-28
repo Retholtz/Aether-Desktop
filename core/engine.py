@@ -1362,6 +1362,8 @@ class AetherEngine:
         """Thread-safe request to establish or re-awaken the Gemini Live WebSocket."""
         if not self.is_running:
             return
+        if getattr(self, "_active_pipeline_mode", None) == "modular":
+            return
         loop = getattr(self, "_loop", None)
         if not loop or not loop.is_running():
             return
@@ -1387,6 +1389,8 @@ class AetherEngine:
         If already connected, touches the linger timestamp and returns True.
         Buffers outgoing microphone audio in AudioPipeline during the ~350ms connection handshake.
         """
+        if getattr(self, "_active_pipeline_mode", None) == "modular":
+            return False
         if self.session is not None and self.conn_mgr.state == ConnectionState.CONNECTED:
             self._last_live_turn_completed_ts = time.time()
             return True
@@ -1710,6 +1714,30 @@ class AetherEngine:
             except Exception:
                 return False
         return False
+
+    def _should_use_local_game_stt(self, require_ptt: bool = False) -> bool:
+        """
+        Returns True ONLY when Game Mode is active (never Chat Windows, Projects, or TTRPG),
+        local sherpa-onnx CPU STT is available, and (if require_ptt=True) audio mode is PTT.
+        """
+        if self.is_ttrpg_session_active():
+            return False
+        gm_active = bool(
+            (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
+            or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
+        )
+        if not gm_active:
+            return False
+        if require_ptt:
+            cfg = self.config_getter() if callable(self.config_getter) else {}
+            aud_mode = str((cfg.get("audio", {}) if isinstance(cfg, dict) else {}).get("mode") or getattr(self.audio, "mode", "") or "").lower()
+            if aud_mode != "ptt":
+                return False
+        try:
+            from core.local_stt import get_local_game_stt
+            return get_local_game_stt().is_available()
+        except Exception:
+            return False
 
     def _desired_pipeline_mode(self) -> str:
         """Resolves whether the engine should run 'modular' or 'live' given config, TTRPG, and Game Economy Mode."""
@@ -2674,12 +2702,20 @@ class AetherEngine:
                 logger.debug(f"[DUCKING] Failed to schedule state changed: {e}")
 
     async def _on_engine_state_changed(self, new_state: str):
-        if new_state in ("speaking", "thinking", "hearing", "transcribing", "executing"):
-            if hasattr(self, "audio_ducking_service") and self.audio_ducking_service:
-                await self.audio_ducking_service.duck()
-        elif new_state in ("idle", "ready", "standby", "listening", "disconnected"):
-            if hasattr(self, "audio_ducking_service") and self.audio_ducking_service:
-                await self.audio_ducking_service.unduck()
+        duck_svc = getattr(self, "audio_ducking_service", None)
+        if not duck_svc:
+            return
+        duck_cfg = (self.settings.get("audio_ducking", {}) if isinstance(getattr(self, "settings", None), dict) else {}) or {}
+        duck_on_listening = bool(duck_cfg.get("duck_on_listening", False))
+
+        # Always duck during assistant speech; optionally duck while hearing user input (unchecked by default for headsets).
+        # Never duck during thinking, transcribing, or tool execution.
+        if new_state == "speaking" or (new_state == "hearing" and duck_on_listening):
+            await duck_svc.duck()
+        elif new_state in ("thinking", "transcribing", "executing", "idle", "ready", "standby", "listening", "disconnected"):
+            await duck_svc.unduck()
+        elif new_state == "hearing" and not duck_on_listening:
+            await duck_svc.unduck()
 
     def save_settings(self, settings_dict: Optional[dict] = None) -> None:
         """Persists engine settings to data/settings.json."""
@@ -3029,8 +3065,13 @@ class AetherEngine:
         if not clean_prompt or not getattr(self, "is_running", False):
             return
 
-        if getattr(self, "is_speaking", False) or getattr(self, "_is_speaking", False):
-            logger.debug("[TELEMETRY] Deferred tactical alert while assistant is speaking.")
+        if (
+            getattr(self, "is_speaking", False)
+            or getattr(self, "_is_speaking", False)
+            or getattr(self, "is_tool_executing", False)
+            or self._get_tts_playback_lock().locked()
+        ):
+            logger.debug("[TELEMETRY] Deferred tactical alert while assistant speech or tool is active.")
             return
 
         callout_text = clean_prompt
@@ -3039,6 +3080,7 @@ class AetherEngine:
             for marker in (
                 "[COMPANION CHIT-CHAT]",
                 "[IN-GAME CHAT RELAY",
+                "[IN-GAME TARGET SCAN]",
                 "[AUTO-TRIGGER CALLOUT]",
                 "Warn the ",
                 "Notify the ",
@@ -3084,12 +3126,26 @@ class AetherEngine:
             except Exception as gen_err:
                 logger.warning(f"[TELEMETRY] Flash callout generation error: {gen_err}")
                 # Never speak raw internal prompt directives if Flash failed
-                if callout_text.startswith("[COMPANION CHIT-CHAT]") or callout_text.startswith("[IN-GAME CHAT RELAY"):
+                if (
+                    callout_text.startswith("[COMPANION CHIT-CHAT]")
+                    or callout_text.startswith("[IN-GAME CHAT RELAY")
+                    or callout_text.startswith("[IN-GAME TARGET SCAN]")
+                ):
                     return
 
         if callout_text:
             try:
                 self.post_proactive_event(alert_text=callout_text, source="Co-Pilot")
+                # Feed the spoken line back into Chit-Chat anti-repetition history immediately
+                try:
+                    ge = getattr(self, "game_engine", None)
+                    cc_mgr = getattr(ge, "chitchat_manager", None) if ge else None
+                    gm = getattr(ge, "manager", None) if ge else None
+                    active_gid = gm.data.get("active_profile", "") if (gm and isinstance(getattr(gm, "data", None), dict)) else ""
+                    if cc_mgr is not None and active_gid and hasattr(cc_mgr, "record_spoken_chitchat"):
+                        cc_mgr.record_spoken_chitchat(active_gid, callout_text)
+                except Exception:
+                    pass
                 await self._speak_feedback(callout_text)
             except Exception as fb_err:
                 logger.warning(f"[TELEMETRY] Tactical speech error: {fb_err}")
@@ -3432,7 +3488,10 @@ class AetherEngine:
         if self.audio:
             self.audio.set_ptt(active)
         if active and self.is_on_demand_mode():
-            self.request_live_session_connect(reason="PTT pressed")
+            # In Game Mode PTT with local CPU STT available, defer waking the Live WebSocket
+            # until the local ~40ms STT router confirms the utterance isn't a $0 macro or Data Pop!
+            if not self._should_use_local_game_stt(require_ptt=True):
+                self.request_live_session_connect(reason="PTT pressed")
         self.notify("mic_status", {
             "ptt_active": active,
             "is_speaking": self.audio.is_speaking if self.audio else False
@@ -3493,7 +3552,12 @@ class AetherEngine:
                 self.on_vad_speech_detected()
                 self.is_audio_streaming = True
                 self.notify("status", {"state": "hearing", "message": "Hearing speech..."})
-                if self.is_on_demand_mode() and (self.session is None or self.conn_mgr.state != ConnectionState.CONNECTED):
+                if (
+                    getattr(self, "_active_pipeline_mode", "live") != "modular"
+                    and not self._should_use_local_game_stt(require_ptt=True)
+                    and self.is_on_demand_mode()
+                    and (self.session is None or self.conn_mgr.state != ConnectionState.CONNECTED)
+                ):
                     self.request_live_session_connect(reason="Speech detected")
             else:
                 logger.debug("[VAD] Acoustic energy detected during assistant playback; awaiting STT echo/kill check.")
@@ -3708,11 +3772,16 @@ class AetherEngine:
 
                 # 2. Check for microphone audio
                 if self.audio and self.audio.input_queue:
+                    use_local_game_front = self._should_use_local_game_stt(require_ptt=True)
                     while not self.audio.input_queue.empty():
                         try:
                             pcm_data = self.audio.input_queue.get_nowait()
                         except Exception:
                             break
+                        if use_local_game_front:
+                            # Game Mode PTT is handled by _local_game_ptt_frontend_worker via utterance_queue
+                            # so $0 macros & Data Pops never bill Gemini Live WebSocket!
+                            continue
                         if pcm_data == b"__DISCARD_TURN__":
                             continue
                         elif pcm_data == b"__END_OF_TURN__":
@@ -4227,6 +4296,19 @@ class AetherEngine:
                                         })
                                     if intercept.requires_context_reset:
                                         self.request_live_session_rotation(reason=f"Game Mode Voice: {clean_user_speech}")
+                                elif intercept.action_type == "confirmation_level_toggle":
+                                    self._macro_fired_in_current_turn = True
+                                    self._macro_suppressed_turn = True
+                                    self._suppress_live_turn_audio = True
+                                    self.kill_audio()
+                                    if intercept.user_message:
+                                        self.notify("chat_event", {
+                                            "type": "system",
+                                            "content": intercept.user_message,
+                                            "source": "system"
+                                        })
+                                    if intercept.tts_message:
+                                        await self._speak_feedback(intercept.tts_message)
                                 elif intercept.action_type == "fast_path_macro":
                                     self._macro_fired_in_current_turn = True
                                     self._last_fast_path_macro_ts = time.time()
@@ -4827,7 +4909,12 @@ class AetherEngine:
                 on_wake_callback=self._on_assistant_woke,
                 on_sleep_callback=self._on_assistant_sleep,
             )
-            self.audio.set_ptt(self._ptt_active)
+            # Always start fresh AudioPipeline with PTT=False so a pre-boot auto-start tap
+            # can never leave the microphone stuck open while AudioPipeline initializes.
+            if self._ptt_active:
+                logger.info("[PTT] Resetting pre-boot PTT state to False on AudioPipeline startup.")
+                self._ptt_active = False
+            self.audio.set_ptt(False)
             await self.audio.start()
         except Exception as e:
             logger.error(f"[AUDIO INITIALIZATION ERROR] {e}", exc_info=True)
@@ -5279,31 +5366,71 @@ class AetherEngine:
                             stt_prompt += f"\nCustom lexicon vocabulary & phonetic spelling reference:\n{lexicon_guide}"
 
                         ws_text = None
-                        if live_stt is not None and not is_wake_idle:
-                            ws_text = await live_stt.finish_turn(timeout=2.5)
-                        if ws_text:
-                            user_prompt = ws_text.strip()
-                            stt_ms = (time.perf_counter() - t_stt_0) * 1000
-                            logger.info(f"[LATENCY] STT (gemini-3.5-transcribe-live WS): {stt_ms:.1f}ms")
-                        else:
-                            stt_resp = await self._generate_content_resilient(
-                                client=client,
-                                model=stt_model,
-                                contents=[
-                                    types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
-                                    stt_prompt
-                                ],
-                                config=_build_stt_config(include_safety=True)
-                            )
-                            stt_ms = (time.perf_counter() - t_stt_0) * 1000
-                            logger.info(f"[LATENCY] STT ({stt_model} REST): {stt_ms:.1f}ms")
+                        local_stt_used = False
+                        if self._should_use_local_game_stt(require_ptt=False) and not is_wake_idle:
+                            try:
+                                from core.local_stt import get_local_game_stt, LocalGameSTT
+                                loc_engine = get_local_game_stt()
+                                loc_txt, loc_ms = await asyncio.to_thread(loc_engine.transcribe_wav_bytes, wav_bytes)
+                                loc_kind = loc_engine.model_info.get("model_kind") or "local_stt"
+                                clean_loc = (loc_txt or "").strip()
+                                if clean_loc:
+                                    if live_stt is not None:
+                                        try:
+                                            await live_stt.discard_turn()
+                                        except Exception:
+                                            pass
+                                    stt_ms = loc_ms
+                                    user_prompt = clean_loc
+                                    local_stt_used = True
+                                    logger.info(f"[LATENCY] LOCAL STT ({loc_kind} CPU, $0.00): {stt_ms:.1f}ms -> '{user_prompt}'")
+                                else:
+                                    peak_rms = LocalGameSTT.wav_peak_rms(wav_bytes)
+                                    if peak_rms >= 0.015 and len(wav_bytes) >= 6000:
+                                        logger.info(
+                                            f"[LOCAL STT] Empty transcript on audible utterance (peak_rms={peak_rms:.3f}, {loc_ms:.1f}ms) -> falling back to cloud STT"
+                                        )
+                                        local_stt_used = False
+                                    else:
+                                        if live_stt is not None:
+                                            try:
+                                                await live_stt.discard_turn()
+                                            except Exception:
+                                                pass
+                                        stt_ms = loc_ms
+                                        user_prompt = ""
+                                        local_stt_used = True
+                                        logger.info(f"[LATENCY] LOCAL STT ({loc_kind} CPU, $0.00): {stt_ms:.1f}ms -> '' (quiet/no speech, peak_rms={peak_rms:.3f})")
+                            except Exception as loc_err:
+                                logger.debug(f"[LOCAL STT] Fallback to cloud STT: {loc_err}")
+                                local_stt_used = False
 
-                            if stt_resp.candidates and stt_resp.candidates[0].content and stt_resp.candidates[0].content.parts:
-                                for part in stt_resp.candidates[0].content.parts:
-                                    if getattr(part, "audio_transcription", None) and getattr(part.audio_transcription, "text", None):
-                                        user_prompt += part.audio_transcription.text
-                                    elif getattr(part, "text", None):
-                                        user_prompt += part.text
+                        if not local_stt_used:
+                            if live_stt is not None and not is_wake_idle:
+                                ws_text = await live_stt.finish_turn(timeout=2.5)
+                            if ws_text:
+                                user_prompt = ws_text.strip()
+                                stt_ms = (time.perf_counter() - t_stt_0) * 1000
+                                logger.info(f"[LATENCY] STT (gemini-3.5-transcribe-live WS): {stt_ms:.1f}ms")
+                            else:
+                                stt_resp = await self._generate_content_resilient(
+                                    client=client,
+                                    model=stt_model,
+                                    contents=[
+                                        types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
+                                        stt_prompt
+                                    ],
+                                    config=_build_stt_config(include_safety=True)
+                                )
+                                stt_ms = (time.perf_counter() - t_stt_0) * 1000
+                                logger.info(f"[LATENCY] STT ({stt_model} REST): {stt_ms:.1f}ms")
+
+                                if stt_resp.candidates and stt_resp.candidates[0].content and stt_resp.candidates[0].content.parts:
+                                    for part in stt_resp.candidates[0].content.parts:
+                                        if getattr(part, "audio_transcription", None) and getattr(part.audio_transcription, "text", None):
+                                            user_prompt += part.audio_transcription.text
+                                        elif getattr(part, "text", None):
+                                            user_prompt += part.text
                             user_prompt = user_prompt.strip()
                         logger.info(f"[STT RESULT] Raw transcribed text: '{user_prompt}'")
 
@@ -5667,6 +5794,8 @@ class AetherEngine:
                             if seg is None:
                                 break
                             if not seg.strip():
+                                continue
+                            if "[SILENT_OK]" in seg.upper() or seg.strip().upper() == "SILENT_OK":
                                 continue
                             await self._stream_synthesize_speech(
                                 text=seg,
@@ -6149,7 +6278,9 @@ class AetherEngine:
                     pass
 
                 # Layer B: Check if modular session needs context compaction
-                if self.session_lifecycle.needs_rotation():
+                # In Economy / Modular mode, Google's 90% prefix cache stays warm across turns,
+                # so use a 15-minute / 24-turn window instead of the 4-minute Live WebSocket window.
+                if self.session_lifecycle.needs_rotation(duration_override=900.0, turns_override=24):
                     logger.info("[LIFECYCLE] Modular rotation threshold reached. Compacting context via background compactor...")
                     self.session_lifecycle.flush_session_to_disk()
                     is_gm = bool(
@@ -7206,6 +7337,20 @@ class AetherEngine:
             return "en-US-JennyNeural"
         return "en-US-JennyNeural"
 
+    def _get_tts_playback_lock(self) -> asyncio.Lock:
+        """Returns a per-event-loop asyncio.Lock serializing all TTS output streams."""
+        try:
+            cur_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            cur_loop = None
+        lock = getattr(self, "_tts_playback_lock", None)
+        lock_loop = getattr(self, "_tts_playback_lock_loop", None)
+        if lock is None or (cur_loop is not None and lock_loop is not cur_loop):
+            lock = asyncio.Lock()
+            self._tts_playback_lock = lock
+            self._tts_playback_lock_loop = cur_loop
+        return lock
+
     async def _stream_synthesize_speech(
         self,
         text: str,
@@ -7219,6 +7364,34 @@ class AetherEngine:
     ):
         """
         Streams synthesized speech directly to the audio playback buffer in real time.
+        Serialized via `_tts_playback_lock` so concurrent replies and proactive callouts
+        never interleave PCM chunks on the speaker queue.
+        """
+        async with self._get_tts_playback_lock():
+            await self._stream_synthesize_speech_unlocked(
+                text=text,
+                tts_engine=tts_engine,
+                voice_name=voice_name,
+                client=client,
+                on_pcm_chunk=on_pcm_chunk,
+                stop_event=stop_event,
+                voice_accent=voice_accent,
+                voice_speed=voice_speed,
+            )
+
+    async def _stream_synthesize_speech_unlocked(
+        self,
+        text: str,
+        tts_engine: str,
+        voice_name: str,
+        client: genai.Client,
+        on_pcm_chunk: Callable[[bytes], None],
+        stop_event: Optional[asyncio.Event] = None,
+        voice_accent: str = "default",
+        voice_speed: Optional[float] = None
+    ):
+        """
+        Inner implementation of `_stream_synthesize_speech` (caller holds `_tts_playback_lock`).
         Supported engines:
         - "gemini-live-native" / "gemini" / "multimodal": Real-Time WebSocket streaming (~500ms TTFB)
         - "edge-tts" / "edge": Ultra-fast Microsoft Neural TTS (~300ms TTFB)
@@ -7230,6 +7403,8 @@ class AetherEngine:
             return
 
         if not text or not str(text).strip():
+            return
+        if "[SILENT_OK]" in str(text).upper() or str(text).strip().upper() == "SILENT_OK":
             return
 
         text = sanitize_speech_text(text) or str(text).strip()
@@ -7297,26 +7472,69 @@ class AetherEngine:
                     else:
                         await self._close_tts_live_session_unlocked()
 
+                def _split_tts_chunks(full_txt: str, max_chars: int = 240) -> List[str]:
+                    s = (full_txt or "").strip()
+                    if len(s) <= max_chars:
+                        return [s] if s else []
+                    sents = [p.strip() for p in re.split(r'(?<=[.!?])\s+|\n+', s) if p.strip()]
+                    chunks: List[str] = []
+                    cur = ""
+                    for seg in sents:
+                        if cur and (len(cur) + 1 + len(seg)) > max_chars:
+                            chunks.append(cur)
+                            cur = seg
+                        else:
+                            cur = f"{cur} {seg}".strip() if cur else seg
+                    if cur:
+                        chunks.append(cur)
+                    return chunks or [s]
+
+                tts_chunks = _split_tts_chunks(text, max_chars=600)
+
                 async def _run_live_tts_turn(active_ctx, active_session) -> bool:
                     audio_received = False
                     try:
-                        await active_session.send_realtime_input(text=text)
-                        async for response in active_session.receive():
+                        for chunk_idx, chunk_txt in enumerate(tts_chunks):
                             if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                                 break
                             if not self._text_queue.empty():
                                 self.kill_audio()
                                 break
-                            sc = getattr(response, "server_content", None)
-                            if sc and sc.model_turn:
-                                for part in sc.model_turn.parts:
-                                    inline_data = getattr(part, "inline_data", None)
-                                    if inline_data and inline_data.data:
-                                        audio_received = True
-                                        if not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
-                                            _emit_scaled_chunk(inline_data.data)
-                            if sc and sc.turn_complete:
-                                break
+                            if chunk_idx == 0 and len(tts_chunks) == 1:
+                                await active_session.send_realtime_input(text=chunk_txt)
+                            elif hasattr(active_session, "send_client_content"):
+                                await active_session.send_client_content(
+                                    turns=types.Content(role="user", parts=[types.Part(text=chunk_txt)]),
+                                    turn_complete=True,
+                                )
+                            else:
+                                await active_session.send_realtime_input(text=chunk_txt)
+                            recv_iter = active_session.receive().__aiter__()
+                            while True:
+                                try:
+                                    response = await asyncio.wait_for(recv_iter.__anext__(), timeout=8.0)
+                                except StopAsyncIteration:
+                                    break
+                                except asyncio.TimeoutError:
+                                    logger.warning(
+                                        f"[GEMINI LIVE TTS] Chunk {chunk_idx + 1}/{len(tts_chunks)} receive timed out after 8.0s; advancing."
+                                    )
+                                    break
+                                if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                                    break
+                                if not self._text_queue.empty():
+                                    self.kill_audio()
+                                    break
+                                sc = getattr(response, "server_content", None)
+                                if sc and sc.model_turn:
+                                    for part in sc.model_turn.parts:
+                                        inline_data = getattr(part, "inline_data", None)
+                                        if inline_data and inline_data.data:
+                                            audio_received = True
+                                            if not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+                                                _emit_scaled_chunk(inline_data.data)
+                                if sc and sc.turn_complete:
+                                    break
                         _flush_scaled_audio()
                     finally:
                         if active_ctx is not None:
@@ -7694,6 +7912,7 @@ class AetherEngine:
         if not text:
             return
         self._kill_playback_flag = False
+        self.is_speaking = True
         self.notify("status", {"state": "speaking", "message": text})
         try:
             cfg = self.config_getter() if callable(self.config_getter) else {}
@@ -7725,6 +7944,7 @@ class AetherEngine:
         except Exception as e:
             logger.debug(f"[SPEAK_FEEDBACK] Feedback TTS error: {e}")
         finally:
+            self.is_speaking = False
             if self.is_running:
                 try:
                     agent_name_fb = (self.config_getter().get("api", {}).get("agent_name", "Aether") if callable(self.config_getter) else "Aether") or "Aether"
@@ -7906,6 +8126,8 @@ class AetherEngine:
         Thread-safe: can be invoked from UI threads, hotkey handlers, GameEngine callbacks, or background loops.
         """
         if not self.is_running:
+            return False
+        if getattr(self, "_active_pipeline_mode", None) == "modular":
             return False
         if (
             not hasattr(self, "session_lifecycle")
@@ -8250,6 +8472,11 @@ class AetherEngine:
                 if not audio or not getattr(audio, "utterance_queue", None):
                     await asyncio.sleep(0.1)
                     continue
+                # Yield utterance_queue exclusively to _local_game_ptt_frontend_worker when local Game PTT STT is active
+                # so this watcher NEVER steals and discards a finalized Push-to-Talk WAV!
+                if self._should_use_local_game_stt(require_ptt=True):
+                    await asyncio.sleep(0.25)
+                    continue
 
                 try:
                     wav_bytes = await asyncio.wait_for(audio.utterance_queue.get(), timeout=0.5)
@@ -8329,6 +8556,168 @@ class AetherEngine:
         except Exception as e:
             logger.error(f"[WAKE_WORD] Live wake watcher error: {e}", exc_info=True)
 
+    async def _local_game_ptt_frontend_worker(self, agent_name: str = "Aether"):
+        """
+        Game-Mode-only Local CPU STT front-end for Non-Economy Live WebSocket PTT.
+        Intercepts PTT WAV utterances locally (~40-80ms, $0.00):
+        - Keybind macros & fast-path commands execute immediately (~100ms, $0.00, 0 Live tokens).
+        - Hybrid Data Pops (project/cargo/station market/status) execute via tiny Flash Pop (~$0.0004).
+        - Open conversation / complex tool turns forward clean text straight into Gemini Live
+          for instant native streaming audio (0 audio input tokens, 60-70% fewer Live calls).
+        Chat Windows, Projects, and TTRPG are completely untouched.
+        """
+        from core.local_stt import get_local_game_stt
+        while self.is_running and not getattr(self, "_pipeline_switch_requested", False):
+            try:
+                if not self.audio or not getattr(self.audio, "utterance_queue", None):
+                    await asyncio.sleep(0.2)
+                    continue
+                if not self._should_use_local_game_stt(require_ptt=True):
+                    await asyncio.sleep(0.25)
+                    continue
+
+                try:
+                    wav_bytes = await asyncio.wait_for(self.audio.utterance_queue.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    continue
+
+                if not self._should_use_local_game_stt(require_ptt=True):
+                    continue
+                if not wav_bytes or len(wav_bytes) < 1000:
+                    continue
+
+                self.notify("status", {"state": "transcribing", "message": "Transcribing command locally..."})
+                loc_engine = get_local_game_stt()
+                transcript, stt_ms = await asyncio.to_thread(loc_engine.transcribe_wav_bytes, wav_bytes)
+                loc_kind = loc_engine.model_info.get("model_kind") or "local_stt"
+                transcript = (transcript or "").strip()
+                logger.info(f"[LOCAL GAME PTT] {loc_kind} CPU ({stt_ms:.1f}ms, $0.00): '{transcript}'")
+                if not transcript:
+                    from core.local_stt import LocalGameSTT
+                    peak_rms = LocalGameSTT.wav_peak_rms(wav_bytes)
+                    if peak_rms >= 0.015 and len(wav_bytes) >= 6000:
+                        try:
+                            from core.api_telemetry import api_feature_context
+                            cli = getattr(self, "client", None) or getattr(self, "genai_client", None)
+                            if cli is not None:
+                                stt_model = self._get_tier1_fast_model(prefer_fast=True)
+                                logger.info(f"[LOCAL GAME PTT] Empty local STT on audible clip (peak_rms={peak_rms:.3f}) -> cloud STT fallback ({stt_model})")
+                                with api_feature_context("game_ptt_copilot", "local_stt_fallback"):
+                                    fb_resp = await asyncio.to_thread(
+                                        cli.models.generate_content,
+                                        model=stt_model,
+                                        contents=[
+                                            types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
+                                            "Transcribe only the user's spoken English words verbatim. Output nothing if silent."
+                                        ],
+                                        config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=120),
+                                    )
+                                transcript = (getattr(fb_resp, "text", "") or "").strip()
+                                logger.info(f"[LOCAL GAME PTT] Cloud STT fallback result: '{transcript}'")
+                        except Exception as fb_err:
+                            logger.warning(f"[LOCAL GAME PTT] Cloud STT fallback failed: {fb_err}")
+                # Clear transcribing flag so the Live watchdog never triggers false timeout rotations
+                self._is_transcribing = False
+                if not transcript:
+                    self._in_active_turn = False
+                    self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
+                    continue
+
+                # 1. Try GameEngine fast-path interception (Macros, Data Pops, Media, Hardware, Replay, Mode Toggle)
+                handled_locally = False
+                if hasattr(self, "game_engine") and self.game_engine:
+                    intercept = await self.game_engine.intercept_voice_turn_async(transcript, agent_name=agent_name)
+                    if intercept.handled:
+                        logger.info(f"[LOCAL GAME PTT] Intercepted '{intercept.action_type}' locally ($0 Live tokens) for '{transcript}'")
+                        if intercept.action_type == "game_telemetry_pop":
+                            details = intercept.details or {}
+                            pop_model = self._get_tier1_fast_model(prefer_fast=True)
+                            cli = getattr(self, "client", None) or getattr(self, "genai_client", None)
+                            pop_res = await asyncio.to_thread(
+                                self.game_engine.answer_telemetry_data_pop,
+                                details.get("query") or transcript,
+                                details.get("pop_scope") or "status",
+                                cli,
+                                pop_model,
+                            )
+                            if pop_res and pop_res.get("answer"):
+                                handled_locally = True
+                                ans = pop_res["answer"]
+                                self.notify("chat_event", {"type": "user", "content": transcript, "source": "voice"})
+                                self.notify("chat_event", {"type": "assistant", "content": ans, "source": "telemetry_pop"})
+                                await self._speak_feedback(ans)
+                        elif intercept.action_type == "confirmation_level_toggle":
+                            handled_locally = True
+                            self.notify("chat_event", {"type": "system", "content": intercept.user_message, "source": "system"})
+                            if intercept.tts_message:
+                                await self._speak_feedback(intercept.tts_message)
+                        elif intercept.action_type == "fast_path_macro":
+                            handled_locally = True
+                            if hasattr(self, "telemetry_service") and self.telemetry_service:
+                                self.telemetry_service.notify_ui_macro_triggered(transcript)
+                            self.notify("chat_event", {"type": "tool", "name": "Game Macro", "content": intercept.user_message})
+                            if intercept.tts_message:
+                                await self._speak_feedback(intercept.tts_message)
+                            else:
+                                self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
+                        elif intercept.action_type.startswith("media_") and hasattr(self, "media_service") and self.media_service:
+                            handled_locally = True
+                            action = intercept.action_type.split("_")[1]
+                            if action == "query":
+                                info = await self.media_service.get_current_media_info()
+                                if info and info.title != "Unknown Title":
+                                    intercept.tts_message = f"This is {info.title} by {info.artist}."
+                                    intercept.user_message = f"🎵 {info.title} — {info.artist}"
+                                else:
+                                    intercept.tts_message = "No media track is currently detected."
+                                    intercept.user_message = "🎵 No active media detected."
+                            else:
+                                await self.media_service.execute_transport_command(action, fallback_to_media_key=True)
+                            if intercept.user_message:
+                                self.notify("chat_event", {"type": "system", "content": intercept.user_message, "source": "system"})
+                            if intercept.tts_message:
+                                await self._speak_feedback(intercept.tts_message)
+                        elif intercept.action_type == "hardware_telemetry" and hasattr(self, "hardware_service") and self.hardware_service:
+                            handled_locally = True
+                            snap = self.hardware_service.get_snapshot()
+                            msg_parts = []
+                            if snap.cpu_temp_c is not None:
+                                msg_parts.append(f"CPU is {snap.cpu_temp_c}°C at {snap.cpu_load_pct:.0f}% load")
+                            if snap.gpu_temp_c is not None and snap.gpu_temp_c > 0:
+                                msg_parts.append(f"GPU is {snap.gpu_temp_c}°C with {snap.vram_used_gb:.1f} of {snap.vram_total_gb:.1f} GB VRAM used")
+                            if snap.fps_avg is not None:
+                                msg_parts.append(f"running at {snap.fps_avg} FPS")
+                            tts_msg = (", ".join(msg_parts) + ".") if msg_parts else "Hardware telemetry is nominal."
+                            self.notify("chat_event", {"type": "system", "content": f"⚡ {tts_msg}", "source": "system"})
+                            await self._speak_feedback(tts_msg)
+                        elif intercept.action_type == "replay_capture" and hasattr(self, "replay_service"):
+                            handled_locally = True
+                            res = await self.replay_service.trigger_clip()
+                            tts_msg = res.get("spoken_confirmation", "Captured.")
+                            self.notify("chat_event", {"type": "system", "content": intercept.user_message, "source": "system"})
+                            await self._speak_feedback(tts_msg)
+                        elif intercept.action_type in ("mode_toggle", "guidance_level_change", "navigation_mode_change"):
+                            handled_locally = True
+                            if intercept.user_message:
+                                self.notify("chat_event", {"type": "assistant", "content": intercept.user_message, "source": "system"})
+                            if intercept.tts_message:
+                                await self._speak_feedback(intercept.tts_message)
+                            if intercept.requires_context_reset:
+                                self.request_live_session_rotation(reason=f"Game Mode Voice: {transcript}")
+
+                if handled_locally:
+                    continue
+
+                # 2. Conversational / complex tool turn -> forward clean text directly to Gemini Live WebSocket!
+                self.notify("chat_event", {"type": "user", "content": transcript, "source": "voice"})
+                self.notify("status", {"state": "thinking", "message": f"{agent_name} is thinking..."})
+                await self._text_queue.put(transcript)
+            except asyncio.CancelledError:
+                break
+            except Exception as err:
+                logger.debug(f"[LOCAL GAME PTT] Worker error: {err}")
+                await asyncio.sleep(0.2)
+
     async def _run_live_pipeline(
         self,
         api_key: str,
@@ -8348,9 +8737,10 @@ class AetherEngine:
 
         accent_info = f", Accent: {voice_accent}" if voice_accent and str(voice_accent).lower() not in ("default", "none", "neutral", "") else ""
 
-        # Perpetual send loop and wake-word Standby watcher for the lifetime of the live pipeline
+        # Perpetual send loop, local Game-Mode PTT front-end, and wake-word Standby watcher
         send_task = asyncio.create_task(self._send_loop())
         wake_task = asyncio.create_task(self._live_wake_word_watcher(api_key=api_key))
+        local_game_ptt_task = asyncio.create_task(self._local_game_ptt_frontend_worker(agent_name=agent_name))
 
         try:
             if not self.is_on_demand_mode():
@@ -8375,6 +8765,8 @@ class AetherEngine:
         except asyncio.CancelledError:
             pass
         finally:
+            if local_game_ptt_task and not local_game_ptt_task.done():
+                local_game_ptt_task.cancel()
             if wake_task and not wake_task.done():
                 wake_task.cancel()
             if send_task and not send_task.done():
