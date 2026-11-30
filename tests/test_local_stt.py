@@ -176,6 +176,150 @@ class TestLocalGameSTT(unittest.TestCase):
         self.assertIsNone(_fuzzy_match_phrase("find the nearest station with steel", cands))
         self.assertIsNone(_fuzzy_match_phrase("hello there", cands))
 
+    def test_four_state_local_stt_and_economy_routing_matrix(self):
+        """Verifies all 4 combinations of (local_stt_enabled, economy_mode) + non-English bypass + isolation."""
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+        from core.engine import AetherEngine
+        from core.game_manager import GameManager
+        from core.local_stt import get_local_game_stt
+
+        stt_avail = get_local_game_stt().is_available()
+        with tempfile.TemporaryDirectory() as td:
+            gm = GameManager(profiles_path=os.path.join(td, "profiles.json"))
+            gm.data["profiles"]["g1"] = {"id": "g1", "display_name": "Test Game"}
+            gm.data["active_profile"] = "g1"
+            gm.game_mode_enabled = True
+            gm.user_override_game_mode = True
+
+            # Default local_stt_enabled should be True
+            self.assertTrue(gm.get_local_stt_enabled("g1"))
+
+            pref_lang = ["en-US"]
+            with patch("core.engine.DesktopNotificationWatcher", return_value=MagicMock()), \
+                 patch("core.engine.LiveStreamService", return_value=MagicMock()), \
+                 patch("core.engine.SteamService", return_value=MagicMock()), \
+                 patch("core.engine.GameEngine", return_value=MagicMock()):
+                eng = AetherEngine(
+                    config_getter=lambda: {
+                        "audio": {"mode": "ptt", "preferred_language": pref_lang[0]},
+                        "api": {"agent_name": "Aether"},
+                    }
+                )
+            eng.game_mgr = gm
+            eng.game_engine.is_game_mode_active.return_value = True
+
+            # State 1: Local STT ON + Economy ON -> modular + local STT active
+            gm.set_local_stt_enabled("g1", True)
+            gm.set_economy_mode("g1", True)
+            self.assertEqual(eng._desired_pipeline_mode(), "modular")
+            self.assertEqual(eng._should_use_local_game_stt(require_ptt=True), stt_avail)
+
+            # State 2: Local STT ON + Economy OFF -> live + local STT active
+            gm.set_local_stt_enabled("g1", True)
+            gm.set_economy_mode("g1", False)
+            self.assertEqual(eng._desired_pipeline_mode(), "live")
+            self.assertEqual(eng._should_use_local_game_stt(require_ptt=True), stt_avail)
+
+            # State 3: Local STT OFF + Economy ON -> modular + local STT disabled
+            gm.set_local_stt_enabled("g1", False)
+            gm.set_economy_mode("g1", True)
+            self.assertEqual(eng._desired_pipeline_mode(), "modular")
+            self.assertFalse(eng._should_use_local_game_stt(require_ptt=True))
+            self.assertFalse(eng._should_use_local_game_stt(require_ptt=False))
+
+            # State 4: Local STT OFF + Economy OFF -> live + local STT disabled
+            gm.set_local_stt_enabled("g1", False)
+            gm.set_economy_mode("g1", False)
+            self.assertEqual(eng._desired_pipeline_mode(), "live")
+            self.assertFalse(eng._should_use_local_game_stt(require_ptt=True))
+
+            # Non-English auto-bypass even when local_stt_enabled=True
+            gm.set_local_stt_enabled("g1", True)
+            pref_lang[0] = "es-ES"
+            self.assertFalse(eng._should_use_local_game_stt(require_ptt=False))
+            self.assertFalse(eng._should_use_local_game_stt(require_ptt=True))
+
+            # Non-Game Mode isolation (Chat Windows, Projects, TTRPG)
+            pref_lang[0] = "en-US"
+            gm.user_override_game_mode = False
+            gm.game_mode_enabled = False
+            eng.game_engine.is_game_mode_active.return_value = False
+            self.assertFalse(eng._should_use_local_game_stt(require_ptt=False))
+            gm.game_mode_enabled = True
+            gm.user_override_game_mode = True
+            eng.game_engine.is_game_mode_active.return_value = True
+            eng._ttrpg_session_active = True
+            self.assertFalse(eng._should_use_local_game_stt(require_ptt=False))
+
+    def test_parakeet_off_economy_off_triggers_live_ptt_connect(self):
+        """With Parakeet OFF + Economy OFF, set_ptt(True) connects Live WS immediately without Parakeet."""
+        from unittest.mock import MagicMock, patch
+        from core.engine import AetherEngine
+
+        with patch("core.engine.DesktopNotificationWatcher", return_value=MagicMock()), \
+             patch("core.engine.LiveStreamService", return_value=MagicMock()), \
+             patch("core.engine.SteamService", return_value=MagicMock()), \
+             patch("core.engine.GameEngine", return_value=MagicMock()):
+            eng = AetherEngine(
+                config_getter=lambda: {
+                    "audio": {"mode": "ptt", "preferred_language": "en-US"},
+                    "api": {"agent_name": "Aether"},
+                }
+            )
+        eng.is_running = True
+        eng.game_engine.is_game_mode_active.return_value = True
+        eng.game_mgr = MagicMock()
+        eng.game_mgr.is_game_mode_active.return_value = True
+        eng.game_mgr.get_economy_mode.return_value = False
+        eng.game_mgr.get_local_stt_enabled.return_value = False
+
+        with patch.object(eng, "request_live_session_connect") as mock_conn:
+            eng.set_ptt(True)
+            mock_conn.assert_called_once_with(reason="PTT pressed")
+
+    def test_modular_live_stt_preconnect_buffering_and_timeout_and_lexicon(self):
+        """Verifies pre-connect PCM buffering/flush, timeout -> REST signal, and STT lexicon on cloud text."""
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+        from core.stt_service import ModularLiveSTTClient
+        from core.local_stt import apply_game_stt_corrections
+
+        async def _run():
+            fake_session = MagicMock()
+            sent_chunks = []
+
+            async def _send_rt(**kwargs):
+                if "audio" in kwargs:
+                    sent_chunks.append(kwargs["audio"].data)
+
+            fake_session.send_realtime_input = AsyncMock(side_effect=_send_rt)
+
+            cli = ModularLiveSTTClient(client=MagicMock())
+
+            async def _connect():
+                cli._session = fake_session
+                return True
+
+            cli.ensure_connected = AsyncMock(side_effect=_connect)
+
+            # Frame sent while _session is None should buffer, connect, and flush exactly once
+            ok = await cli.send_pcm(b"\x01\x02" * 160)
+            self.assertTrue(ok)
+            self.assertEqual(sent_chunks, [b"\x01\x02" * 160])
+
+            # finish_turn with no streamed turn returns None cleanly (signaling REST WAV fallback)
+            cli._active_turn.has_streamed_audio = False
+            cli._session = None
+            self.assertIsNone(await cli.finish_turn(timeout=0.05))
+
+        asyncio.run(_run())
+
+        # STT Lexicon also normalizes cloud STT transcripts
+        fixed = apply_game_stt_corrections("Request documents.", {"request documents": "request docking"})
+        self.assertEqual(fixed, "Request docking.")
+
 
 if __name__ == "__main__":
     unittest.main()

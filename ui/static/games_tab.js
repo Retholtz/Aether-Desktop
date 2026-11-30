@@ -10,6 +10,11 @@ let activeGameSubtab = 'settings';
 let currentGamePoisList = [];
 let currentGameTriggersList = [];
 let currentGameTriggerEvents = [];
+let currentGameRoster = [];
+let currentGameRosterEnabled = false;
+let currentGameCrewBanterEnabled = false;
+let cachedTtsVoices = [];
+let cachedTtsAccents = [];
 let scratchpadDebounceTimer = null;
 let callsignDebounceTimer = null;
 let suppressAlertsDebounceTimer = null;
@@ -682,6 +687,42 @@ function renderActiveGameDetail() {
         };
     }
 
+    const updateLocalSttNotice = (enabled, nonEnglishBypass) => {
+        const noticeEl = document.getElementById('game-local-stt-notice');
+        if (!noticeEl) return;
+        if (nonEnglishBypass) {
+            noticeEl.textContent = '⚠️ Auto-bypassed for non-English language.';
+            noticeEl.style.display = 'block';
+        } else if (!enabled) {
+            noticeEl.textContent = '☁️ Cloud audio active — keybinds route through cloud STT/LLM (higher latency & token cost).';
+            noticeEl.style.display = 'block';
+        } else {
+            noticeEl.textContent = '';
+            noticeEl.style.display = 'none';
+        }
+    };
+
+    const localSttChk = document.getElementById('chk-game-local-stt');
+    if (localSttChk) {
+        const initialEnabled = (profile.local_stt_enabled !== false);
+        localSttChk.checked = initialEnabled;
+        updateLocalSttNotice(initialEnabled, Boolean(currentGamesData?.non_english_bypass));
+        localSttChk.onchange = async () => {
+            if (!activeGameId || !window.pywebview?.api?.set_game_local_stt) return;
+            const enabled = Boolean(localSttChk.checked);
+            try {
+                const res = await window.pywebview.api.set_game_local_stt(activeGameId, enabled);
+                if (res && res.success) {
+                    profile.local_stt_enabled = enabled;
+                    if (currentGamesData) currentGamesData.non_english_bypass = Boolean(res.non_english_bypass);
+                    updateLocalSttNotice(enabled, Boolean(res.non_english_bypass));
+                }
+            } catch (err) {
+                console.error("Failed setting game Local Fast-Path STT:", err);
+            }
+        };
+    }
+
     const callsignInput = document.getElementById('input-game-callsign');
     if (callsignInput) {
         const defaultCallsign = (profile.callsign !== undefined && profile.callsign !== null)
@@ -825,6 +866,9 @@ function renderActiveGameDetail() {
     if (vibeSelect) vibeSelect.value = profile.copilot_vibe || 'witty';
     if (personaArea) personaArea.value = profile.copilot_personality || '';
     if (vibeStatus) vibeStatus.textContent = '';
+
+    // Character Roster (mutually exclusive override of single Co-Pilot Vibe)
+    loadCharacterRoster(activeGameId);
 
     // Per-Game Action Confirmations
     const confLvl = (profile.confirmation_level || 'verbose').toLowerCase();
@@ -2585,16 +2629,29 @@ function initGamesTabEvents() {
         copilotVibeDebounce = setTimeout(persistCopilotVibe, 600);
     });
 
-    // Close modals on clicking overlay backdrop
-    document.getElementById('modal-add-game')?.addEventListener('click', (e) => {
-        if (e.target.id === 'modal-add-game') closeAddGameModal();
-    });
-    document.getElementById('modal-add-keybind')?.addEventListener('click', (e) => {
-        if (e.target.id === 'modal-add-keybind') closeAddKeybindModal();
-    });
-    document.getElementById('modal-edit-macro')?.addEventListener('click', (e) => {
-        if (e.target.id === 'modal-edit-macro') closeMacroModal();
-    });
+    // Close modals only when BOTH mousedown and click land on the overlay backdrop
+    // (prevents accidental close when highlighting text inside an input and releasing over the backdrop)
+    const wireModalBackdropClose = (modalId, closeFn) => {
+        const el = document.getElementById(modalId);
+        if (!el) return;
+        let mouseDownOnBackdrop = false;
+        el.addEventListener('mousedown', (e) => {
+            mouseDownOnBackdrop = (e.target && e.target.id === modalId);
+        });
+        el.addEventListener('click', (e) => {
+            if (mouseDownOnBackdrop && e.target && e.target.id === modalId) {
+                closeFn();
+            }
+            mouseDownOnBackdrop = false;
+        });
+    };
+    wireModalBackdropClose('modal-add-game', closeAddGameModal);
+    wireModalBackdropClose('modal-add-keybind', closeAddKeybindModal);
+    wireModalBackdropClose('modal-edit-macro', closeMacroModal);
+    wireModalBackdropClose('modal-roster-character', closeRosterCharModal);
+
+    // Character Roster accordion & controls
+    initCharacterRosterEvents();
 
     // Close modals on Escape key
     document.addEventListener('keydown', (e) => {
@@ -2605,6 +2662,7 @@ function initGamesTabEvents() {
             closePoiModal();
             closeTriggerModal();
             closeEddnConfirmModal();
+            closeRosterCharModal();
             closeRenameGameInline();
         }
     });
@@ -4205,6 +4263,423 @@ function initEdPlotterAndEddnEvents() {
 window.refreshEdPlotterState = refreshEdPlotterState;
 window.renderEdPlotterState = renderEdPlotterState;
 window.refreshEdEddnStatus = refreshEdEddnStatus;
+
+// =========================================================================
+// MULTI-VOICE CHARACTER ROSTER & CUSTOM TTS ACCENTS
+// =========================================================================
+
+function formatAccentTitle(accent) {
+    const raw = String(accent || 'default').trim();
+    if (!raw || raw.toLowerCase() === 'default') return 'Default';
+    return raw.replace(/\b\w/g, ch => ch.toUpperCase());
+}
+
+function updateCopilotVibeDisabledState(rosterEnabled) {
+    const wrapper = document.getElementById('copilot-vibe-wrapper');
+    const vibeSelect = document.getElementById('select-game-copilot-vibe');
+    const personaArea = document.getElementById('textarea-game-copilot-personality');
+    const overrideBadge = document.getElementById('copilot-vibe-override-badge');
+    const isOff = Boolean(rosterEnabled);
+    if (wrapper) wrapper.classList.toggle('roster-vibe-disabled', isOff);
+    if (vibeSelect) vibeSelect.disabled = isOff;
+    if (personaArea) personaArea.disabled = isOff;
+    if (overrideBadge) overrideBadge.classList.toggle('hidden', !isOff);
+}
+
+async function ensureTtsVoicesLoaded() {
+    if (cachedTtsVoices.length && cachedTtsAccents.length) {
+        populateRosterVoiceAndAccentDropdowns();
+        return;
+    }
+    if (!window.pywebview?.api?.get_tts_voices_and_accents) return;
+    try {
+        const res = await window.pywebview.api.get_tts_voices_and_accents();
+        if (res && res.success) {
+            cachedTtsVoices = Array.isArray(res.voices) ? res.voices : [];
+            cachedTtsAccents = Array.isArray(res.accents) ? res.accents : [];
+            populateRosterVoiceAndAccentDropdowns();
+        }
+    } catch (err) {
+        console.error("get_tts_voices_and_accents error:", err);
+    }
+}
+
+function populateRosterVoiceAndAccentDropdowns() {
+    const voiceSel = document.getElementById('select-roster-char-voice');
+    if (voiceSel) {
+        const prevVoice = voiceSel.value;
+        voiceSel.innerHTML = '';
+        cachedTtsVoices.forEach(v => {
+            const opt = document.createElement('option');
+            opt.value = v.name;
+            const trait = v.trait ? ` — ${v.trait}` : '';
+            const gender = v.gender ? ` (${v.gender})` : '';
+            opt.textContent = `${v.name}${trait}${gender}`;
+            voiceSel.appendChild(opt);
+        });
+        if (prevVoice && Array.from(voiceSel.options).some(o => o.value === prevVoice)) {
+            voiceSel.value = prevVoice;
+        }
+    }
+
+    const accentSel = document.getElementById('select-roster-char-accent');
+    if (accentSel) {
+        const prevAcc = accentSel.value;
+        accentSel.innerHTML = '';
+        const defOpt = document.createElement('option');
+        defOpt.value = 'default';
+        defOpt.textContent = 'Default (Native / Standard)';
+        accentSel.appendChild(defOpt);
+
+        cachedTtsAccents.forEach(acc => {
+            const opt = document.createElement('option');
+            opt.value = acc;
+            opt.textContent = formatAccentTitle(acc);
+            accentSel.appendChild(opt);
+        });
+
+        const custOpt = document.createElement('option');
+        custOpt.value = '__custom__';
+        custOpt.textContent = 'Custom...';
+        accentSel.appendChild(custOpt);
+
+        if (prevAcc && Array.from(accentSel.options).some(o => o.value === prevAcc)) {
+            accentSel.value = prevAcc;
+        }
+    }
+}
+
+function refreshRosterPositionDatalist(roster) {
+    const dl = document.getElementById('datalist-roster-positions');
+    if (!dl) return;
+    const basePositions = ['Companion', 'Co-Pilot', 'First Officer', 'Navigation', 'Tactical / Combat', 'Lore / Intel', 'Science'];
+    const seen = new Set(basePositions.map(p => p.toLowerCase()));
+    const combined = [...basePositions];
+    (roster || []).forEach(m => {
+        const pos = String(m?.position || '').trim();
+        if (pos && !seen.has(pos.toLowerCase())) {
+            seen.add(pos.toLowerCase());
+            combined.push(pos);
+        }
+    });
+    dl.innerHTML = combined.map(p => `<option value="${escapeGameHtml(p)}"></option>`).join('');
+}
+
+async function loadCharacterRoster(gameId) {
+    if (!gameId || !window.pywebview?.api?.get_game_character_roster) return;
+    try {
+        const res = await window.pywebview.api.get_game_character_roster(gameId);
+        if (gameId !== activeGameId) return;
+        if (res && res.success) {
+            currentGameRoster = Array.isArray(res.roster) ? res.roster : [];
+            currentGameRosterEnabled = Boolean(res.enabled);
+            currentGameCrewBanterEnabled = Boolean(res.crew_banter_enabled);
+            renderCharacterRoster(currentGameRoster, currentGameRosterEnabled, currentGameCrewBanterEnabled);
+        }
+    } catch (err) {
+        console.error("loadCharacterRoster error:", err);
+    }
+}
+
+function renderCharacterRoster(roster, enabled, crewBanterEnabled = currentGameCrewBanterEnabled) {
+    const list = Array.isArray(roster) ? roster : [];
+    const isEnabled = Boolean(enabled);
+    const banterEnabled = Boolean(crewBanterEnabled);
+    currentGameRoster = list;
+    currentGameRosterEnabled = isEnabled;
+    currentGameCrewBanterEnabled = banterEnabled;
+
+    const chk = document.getElementById('chk-game-character-roster-enabled');
+    if (chk) chk.checked = isEnabled;
+
+    const banterChk = document.getElementById('chk-game-crew-banter');
+    const banterLbl = document.getElementById('lbl-game-crew-banter');
+    if (banterChk) {
+        banterChk.checked = banterEnabled;
+        banterChk.disabled = !isEnabled;
+    }
+    if (banterLbl) {
+        banterLbl.classList.toggle('eddn-option-disabled', !isEnabled);
+    }
+
+    updateCopilotVibeDisabledState(isEnabled);
+    refreshRosterPositionDatalist(list);
+
+    const summaryEl = document.getElementById('roster-summary-characters');
+    if (summaryEl) {
+        if (!isEnabled) {
+            summaryEl.textContent = 'Off • Single Co-Pilot Vibe';
+        } else if (list.length === 0) {
+            summaryEl.textContent = 'On • 0 Characters (Add a character)';
+        } else {
+            const prim = list.find(m => m.is_primary) || list[0];
+            const primAcc = formatAccentTitle(prim.accent || 'default');
+            const primLabel = `${prim.name || prim.position} (${prim.voice || 'Achernar'} • ${primAcc})`;
+            summaryEl.textContent = `${list.length} Character${list.length === 1 ? '' : 's'} • Primary: ${primLabel}`;
+        }
+    }
+
+    const tbody = document.getElementById('tbody-character-roster');
+    if (!tbody) return;
+    if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No custom characters configured. Click + Add Character to create a voice persona.</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = list.map(m => {
+        const id = escapeGameHtml(m.id || '');
+        const name = escapeGameHtml(m.name || 'Unnamed');
+        const pos = escapeGameHtml(m.position || 'Companion');
+        const voice = escapeGameHtml(m.voice || 'Achernar');
+        const accent = escapeGameHtml(formatAccentTitle(m.accent || 'default'));
+        const primBadge = m.is_primary ? '<span class="roster-primary-badge">★ Primary</span>' : '';
+        const trigs = Array.isArray(m.triggers) && m.triggers.length
+            ? `<code>${escapeGameHtml(m.triggers.join(', '))}</code>`
+            : '<span style="color: var(--text-muted);">general</span>';
+        const miscRaw = String(m.misc || '').trim();
+        const miscShort = miscRaw.length > 72 ? `${miscRaw.slice(0, 69)}...` : miscRaw;
+        const miscHtml = miscShort ? `<div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px;">${escapeGameHtml(miscShort)}</div>` : '';
+        return `
+            <tr data-roster-id="${id}">
+                <td><strong>${name}</strong>${primBadge}</td>
+                <td>${pos}</td>
+                <td>${voice} <span style="color: var(--text-muted);">• ${accent}</span></td>
+                <td>${trigs}${miscHtml}</td>
+                <td style="text-align: right; white-space: nowrap;">
+                    <button type="button" class="btn-secondary-sm btn-roster-row-test" data-id="${id}" title="Test Voice Preview">🔊</button>
+                    <button type="button" class="btn-secondary-sm btn-roster-row-edit" data-id="${id}" title="Edit Character">✏️</button>
+                    <button type="button" class="btn-danger-sm btn-roster-row-delete" data-id="${id}" title="Delete Character">🗑️</button>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    tbody.querySelectorAll('.btn-roster-row-test').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const member = currentGameRoster.find(x => x.id === btn.dataset.id);
+            if (member) handleTestRosterVoice(member.voice || 'Achernar', member.accent || 'default');
+        });
+    });
+    tbody.querySelectorAll('.btn-roster-row-edit').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const member = currentGameRoster.find(x => x.id === btn.dataset.id);
+            if (member) openRosterCharModal(member);
+        });
+    });
+    tbody.querySelectorAll('.btn-roster-row-delete').forEach(btn => {
+        btn.addEventListener('click', () => handleDeleteRosterChar(btn.dataset.id));
+    });
+}
+
+function setRosterAccordionExpanded(expanded) {
+    const card = document.getElementById('roster-card-characters');
+    const header = document.getElementById('roster-header-characters');
+    const chevron = document.getElementById('roster-chevron-characters');
+    if (!card) return;
+    card.classList.toggle('collapsed', !expanded);
+    if (header) header.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    if (chevron) chevron.textContent = expanded ? '▾' : '▸';
+}
+
+function syncRosterCustomAccentInput() {
+    const accentSel = document.getElementById('select-roster-char-accent');
+    const customRow = document.getElementById('roster-custom-accent-row');
+    if (!accentSel || !customRow) return;
+    customRow.classList.toggle('hidden', accentSel.value !== '__custom__');
+}
+
+async function openRosterCharModal(member = null) {
+    await ensureTtsVoicesLoaded();
+    const modal = document.getElementById('modal-roster-character');
+    if (!modal) return;
+
+    const titleEl = document.getElementById('modal-roster-char-title');
+    const idEl = document.getElementById('input-roster-char-id');
+    const nameEl = document.getElementById('input-roster-char-name');
+    const posEl = document.getElementById('input-roster-char-position');
+    const voiceSel = document.getElementById('select-roster-char-voice');
+    const accentSel = document.getElementById('select-roster-char-accent');
+    const customAccentEl = document.getElementById('input-roster-char-custom-accent');
+    const miscEl = document.getElementById('textarea-roster-char-misc');
+    const trigsEl = document.getElementById('input-roster-char-triggers');
+    const primChk = document.getElementById('chk-roster-char-primary');
+
+    const isEdit = Boolean(member && member.id);
+    if (titleEl) titleEl.textContent = isEdit ? `Edit Character: ${member.name || member.position}` : 'Add Character Persona';
+    if (idEl) idEl.value = isEdit ? member.id : '';
+    if (nameEl) nameEl.value = member?.name || '';
+    if (posEl) posEl.value = member?.position || '';
+    if (voiceSel) {
+        const targetV = member?.voice || 'Achernar';
+        voiceSel.value = Array.from(voiceSel.options).some(o => o.value === targetV) ? targetV : (voiceSel.options[0]?.value || '');
+    }
+
+    const rawAcc = String(member?.accent || 'default').trim();
+    const accLow = rawAcc.toLowerCase();
+    if (accentSel) {
+        if (!rawAcc || accLow === 'default') {
+            accentSel.value = 'default';
+            if (customAccentEl) customAccentEl.value = '';
+        } else if (cachedTtsAccents.some(a => a.toLowerCase() === accLow)) {
+            accentSel.value = cachedTtsAccents.find(a => a.toLowerCase() === accLow);
+            if (customAccentEl) customAccentEl.value = '';
+        } else {
+            accentSel.value = '__custom__';
+            if (customAccentEl) customAccentEl.value = rawAcc;
+        }
+        syncRosterCustomAccentInput();
+    }
+
+    if (miscEl) miscEl.value = member?.misc || '';
+    if (trigsEl) trigsEl.value = Array.isArray(member?.triggers) ? member.triggers.join(', ') : (member?.triggers || '');
+    if (primChk) primChk.checked = Boolean(member?.is_primary);
+
+    modal.classList.remove('hidden');
+    if (nameEl) nameEl.focus();
+}
+
+function closeRosterCharModal() {
+    document.getElementById('modal-roster-character')?.classList.add('hidden');
+}
+
+function getModalEffectiveAccent() {
+    const accentSel = document.getElementById('select-roster-char-accent');
+    const customAccentEl = document.getElementById('input-roster-char-custom-accent');
+    if (!accentSel) return 'default';
+    if (accentSel.value === '__custom__') {
+        return (customAccentEl?.value || '').trim() || 'default';
+    }
+    return accentSel.value || 'default';
+}
+
+async function handleTestRosterVoice(voiceName, accent) {
+    if (!window.pywebview?.api?.preview_tts_voice) return;
+    try {
+        await window.pywebview.api.preview_tts_voice(voiceName || 'Achernar', accent || 'default');
+    } catch (err) {
+        console.error("preview_tts_voice error:", err);
+    }
+}
+
+async function handleSaveRosterChar() {
+    if (!activeGameId || !window.pywebview?.api?.save_game_character_roster_member) return;
+    const idEl = document.getElementById('input-roster-char-id');
+    const nameEl = document.getElementById('input-roster-char-name');
+    const posEl = document.getElementById('input-roster-char-position');
+    const voiceSel = document.getElementById('select-roster-char-voice');
+    const miscEl = document.getElementById('textarea-roster-char-misc');
+    const trigsEl = document.getElementById('input-roster-char-triggers');
+    const primChk = document.getElementById('chk-roster-char-primary');
+
+    const name = (nameEl?.value || '').trim();
+    const position = (posEl?.value || '').trim();
+    if (!name && !position) {
+        if (nameEl) nameEl.focus();
+        return;
+    }
+
+    const memberPayload = {
+        id: (idEl?.value || '').trim(),
+        name: name || position,
+        position: position || name,
+        voice: voiceSel?.value || 'Achernar',
+        accent: getModalEffectiveAccent(),
+        misc: (miscEl?.value || '').trim(),
+        triggers: (trigsEl?.value || '').split(',').map(s => s.trim()).filter(Boolean),
+        is_primary: Boolean(primChk?.checked),
+        enabled: true,
+    };
+
+    try {
+        const res = await window.pywebview.api.save_game_character_roster_member(activeGameId, memberPayload);
+        if (res && res.success) {
+            closeRosterCharModal();
+            renderCharacterRoster(res.roster || [], currentGameRosterEnabled);
+            setRosterAccordionExpanded(true);
+        }
+    } catch (err) {
+        console.error("save_game_character_roster_member error:", err);
+    }
+}
+
+async function handleDeleteRosterChar(memberId) {
+    if (!activeGameId || !memberId || !window.pywebview?.api?.delete_game_character_roster_member) return;
+    try {
+        const res = await window.pywebview.api.delete_game_character_roster_member(activeGameId, memberId);
+        if (res && res.success) {
+            renderCharacterRoster(res.roster || [], currentGameRosterEnabled);
+        }
+    } catch (err) {
+        console.error("delete_game_character_roster_member error:", err);
+    }
+}
+
+function initCharacterRosterEvents() {
+    const header = document.getElementById('roster-header-characters');
+    const card = document.getElementById('roster-card-characters');
+    const actions = document.getElementById('roster-actions-characters');
+    if (header && card) {
+        const toggle = () => {
+            const willExpand = card.classList.contains('collapsed');
+            setRosterAccordionExpanded(willExpand);
+        };
+        header.addEventListener('click', toggle);
+        header.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggle();
+            }
+        });
+    }
+    if (actions) {
+        actions.addEventListener('click', (e) => e.stopPropagation());
+    }
+
+    document.getElementById('chk-game-character-roster-enabled')?.addEventListener('change', async (e) => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_character_roster_enabled) return;
+        const enabled = Boolean(e.target.checked);
+        try {
+            const res = await window.pywebview.api.set_game_character_roster_enabled(activeGameId, enabled);
+            if (res && res.success) {
+                renderCharacterRoster(
+                    res.roster || currentGameRoster,
+                    res.enabled,
+                    res.crew_banter_enabled !== undefined ? res.crew_banter_enabled : currentGameCrewBanterEnabled
+                );
+                if (enabled) setRosterAccordionExpanded(true);
+            }
+        } catch (err) {
+            console.error("set_game_character_roster_enabled error:", err);
+        }
+    });
+
+    document.getElementById('chk-game-crew-banter')?.addEventListener('change', async (e) => {
+        if (!activeGameId || !window.pywebview?.api?.set_game_crew_banter_enabled) return;
+        const enabled = Boolean(e.target.checked);
+        try {
+            const res = await window.pywebview.api.set_game_crew_banter_enabled(activeGameId, enabled);
+            if (res && res.success) {
+                currentGameCrewBanterEnabled = Boolean(res.crew_banter_enabled);
+            }
+        } catch (err) {
+            console.error("set_game_crew_banter_enabled error:", err);
+        }
+    });
+
+    document.getElementById('btn-add-roster-character')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openRosterCharModal(null);
+    });
+    document.getElementById('btn-close-roster-char-modal')?.addEventListener('click', closeRosterCharModal);
+    document.getElementById('btn-cancel-roster-char')?.addEventListener('click', closeRosterCharModal);
+    document.getElementById('btn-save-roster-char')?.addEventListener('click', handleSaveRosterChar);
+    document.getElementById('select-roster-char-accent')?.addEventListener('change', syncRosterCustomAccentInput);
+    document.getElementById('btn-roster-test-voice')?.addEventListener('click', () => {
+        const v = document.getElementById('select-roster-char-voice')?.value || 'Achernar';
+        const acc = getModalEffectiveAccent();
+        handleTestRosterVoice(v, acc);
+    });
+}
 
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initGamesTabEvents);

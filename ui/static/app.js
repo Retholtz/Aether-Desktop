@@ -950,7 +950,35 @@ window.aetherUI = {
     const voiceAccentSelect = document.getElementById("select-voice-accent") || document.getElementById("voiceAccentSelect");
     if (voiceAccentSelect) {
       voiceAccentSelect.addEventListener("change", () => {
+        this.syncGeneralCustomAccentVisibility();
         this.updateVoiceLabels();
+      });
+    }
+
+    const customAccentInput = document.getElementById("input-general-custom-accent");
+    if (customAccentInput) {
+      customAccentInput.addEventListener("input", () => {
+        this.updateVoiceLabels();
+      });
+    }
+
+    const testGeneralVoiceBtn = document.getElementById("btn-test-general-voice");
+    if (testGeneralVoiceBtn) {
+      testGeneralVoiceBtn.addEventListener("click", async () => {
+        if (!window.pywebview?.api?.preview_tts_voice) return;
+        const eng = (document.getElementById("select-tts-endpoint")?.value || document.getElementById("ttsSelect")?.value || "").toLowerCase();
+        const isLocal = eng.includes("local") && !eng.includes("windows");
+        const voiceSelect = document.getElementById("select-output-voice") || document.getElementById("voiceSelect");
+        const textInput = document.getElementById("voiceTextInput");
+        const vName = isLocal
+          ? (textInput?.value.trim() || "Achernar")
+          : (voiceSelect?.value || this.currentConfig?.tts_voice || this.currentConfig?.api?.voice_name || "Achernar");
+        const vAccent = this.getSelectedVoiceAccent();
+        try {
+          await window.pywebview.api.preview_tts_voice(vName, vAccent);
+        } catch (err) {
+          console.error("preview_tts_voice error:", err);
+        }
       });
     }
 
@@ -973,6 +1001,49 @@ window.aetherUI = {
     this.setupDossiersHandlers();
   },
 
+  syncGeneralCustomAccentVisibility: function() {
+    const select = document.getElementById("select-voice-accent") || document.getElementById("voiceAccentSelect");
+    const customRow = document.getElementById("general-custom-accent-row");
+    if (!select || !customRow) return;
+    customRow.classList.toggle("hidden", select.value !== "__custom__");
+  },
+
+  getSelectedVoiceAccent: function() {
+    const select = document.getElementById("select-voice-accent") || document.getElementById("voiceAccentSelect");
+    const customInput = document.getElementById("input-general-custom-accent");
+    if (!select) {
+      return this.currentConfig?.voice_accent || this.currentConfig?.api?.voice_accent || "default";
+    }
+    if (select.value === "__custom__") {
+      return (customInput?.value || "").trim() || "default";
+    }
+    return select.value || "default";
+  },
+
+  setSelectedVoiceAccent: function(rawVal) {
+    const select = document.getElementById("select-voice-accent") || document.getElementById("voiceAccentSelect");
+    const customInput = document.getElementById("input-general-custom-accent");
+    if (!select) return;
+    const clean = String(rawVal || "default").trim();
+    const low = clean.toLowerCase();
+    if (!clean || low === "default") {
+      select.value = "default";
+      if (customInput) customInput.value = "";
+    } else {
+      const matchedOpt = Array.from(select.options).find(
+        o => o.value !== "__custom__" && o.value.toLowerCase() === low
+      );
+      if (matchedOpt) {
+        select.value = matchedOpt.value;
+        if (customInput) customInput.value = "";
+      } else if (Array.from(select.options).some(o => o.value === "__custom__")) {
+        select.value = "__custom__";
+        if (customInput) customInput.value = clean;
+      }
+    }
+    this.syncGeneralCustomAccentVisibility();
+  },
+
   updateVoiceLabels: function() {
     const eng = (document.getElementById("select-tts-endpoint")?.value || document.getElementById("ttsSelect")?.value || "").toLowerCase();
     const isLocal = eng.includes("local") && !eng.includes("windows");
@@ -980,7 +1051,7 @@ window.aetherUI = {
     const textInput = document.getElementById("voiceTextInput");
     const v = isLocal ? (textInput?.value.trim() || "") : (select?.value || "");
     const selectedOpt = select?.selectedOptions ? select.selectedOptions[0] : null;
-    const a = (document.getElementById("select-voice-accent") || document.getElementById("voiceAccentSelect"))?.value || "default";
+    const a = this.getSelectedVoiceAccent();
     const accentSuffix = (a && a !== "default" && !isLocal) ? ` (${a})` : "";
 
     let displayVoice = v;
@@ -1247,9 +1318,11 @@ window.aetherUI = {
         opt.innerText = a.label;
         select.appendChild(opt);
       });
-      if (prevVal && Array.from(select.options).some(o => o.value === prevVal)) {
-        select.value = prevVal;
-      }
+      const customOpt = document.createElement("option");
+      customOpt.value = "__custom__";
+      customOpt.innerText = "Custom...";
+      select.appendChild(customOpt);
+      this.setSelectedVoiceAccent(prevVal);
     } catch (e) {
       console.error("Failed to load accents:", e);
     }
@@ -1711,9 +1784,7 @@ window.aetherUI = {
         document.getElementById("localTtsUrlInput").value = api.local_tts_url || "http://localhost:8880/v1/audio/speech";
       }
       await this.loadAccents();
-      if (document.getElementById("select-voice-accent")) {
-        document.getElementById("select-voice-accent").value = api.voice_accent || cfg.voice_accent || "default";
-      }
+      this.setSelectedVoiceAccent(api.voice_accent || cfg.voice_accent || "default");
       if (document.getElementById("select-gemini-tts-pace")) {
         document.getElementById("select-gemini-tts-pace").value = api.tts_pace || cfg.tts_pace || "natural";
       }
@@ -2415,7 +2486,7 @@ window.aetherUI = {
 
       const vadSilenceMs = parseInt(document.getElementById("vadSilenceSlider")?.value || (this.currentConfig?.vad_trailing_silence_ms || "1400"), 10);
       const voiceSpeedNum = parseFloat(document.getElementById("input-tts-speed")?.value || (this.currentConfig?.tts_speed || "1.00"));
-      const voiceAccentVal = (document.getElementById("select-voice-accent") || document.getElementById("voiceAccentSelect"))?.value || this.currentConfig?.voice_accent || this.currentConfig?.api?.voice_accent || "default";
+      const voiceAccentVal = this.getSelectedVoiceAccent();
       const geminiPaceVal = document.getElementById("select-gemini-tts-pace")?.value || this.currentConfig?.tts_pace || this.currentConfig?.api?.tts_pace || "natural";
 
       const sttModelVal = (document.getElementById("stt_endpoint") || document.getElementById("sttSelect") || document.getElementById("select-stt-model"))?.value || this.currentConfig?.stt_endpoint || "gemini_live_audio";
@@ -3294,7 +3365,10 @@ handleDesktopNotification: function(notif) {
     const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
     let senderLabel = "SYSTEM";
-    const agentLabel = (item.agent_name || this.agentName || "AETHER").toUpperCase();
+    const resolvedSpeaker = (item.speaker_name && item.speaker_position && item.speaker_name.toLowerCase() !== item.speaker_position.toLowerCase())
+      ? `${item.speaker_name} — ${item.speaker_position}`
+      : (item.speaker_name || item.agent_name || this.agentName || "AETHER");
+    const agentLabel = resolvedSpeaker.toUpperCase();
 
     if (item.type === "user") {
       senderLabel = item.source === "voice" ? "USER [VOICE]" : "USER [TEXT]";

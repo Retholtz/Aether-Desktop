@@ -302,6 +302,20 @@ class TestVoiceAccents(unittest.TestCase):
 
         self.assertNotIn(persona, ORCHESTRATOR_SYSTEM_INSTRUCTION)
 
+    def test_custom_free_text_accents_generate_valid_directives(self):
+        for custom in ("Welsh", "Cajun", "South African"):
+            directive = build_accent_directive(custom)
+            reminder = build_accent_reminder(custom)
+            self.assertIn(ACCENT_START_MARKER, directive)
+            self.assertIn(custom, directive)
+            self.assertIn("without reverting to a generic American accent", directive)
+            self.assertIn(ACCENT_REMINDER_START_MARKER, reminder)
+            self.assertIn(custom, reminder)
+
+            full = apply_accent_directive(self.base_instruction, custom)
+            self.assertIn(custom, full)
+            self.assertEqual(strip_accent_directive(full), self.base_instruction)
+
 
 if __name__ == "__main__":
     unittest.main()

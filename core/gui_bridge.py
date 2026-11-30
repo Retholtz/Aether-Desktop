@@ -34,7 +34,7 @@ from core.audio_stream import (
 
 )
 
-from core.engine import AetherEngine, GEMINI_VOICES
+from core.engine import AetherEngine, GEMINI_VOICES, ACCENT_DIRECTIVES
 
 from core.logger import (
 
@@ -4565,6 +4565,160 @@ class GuiBridge:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    def _get_preferred_language_info(self) -> tuple:
+        pref_lang = "en-US"
+        try:
+            cfg = self.engine.config_getter() if (getattr(self, "engine", None) and callable(self.engine.config_getter)) else self.get_config()
+            if isinstance(cfg, dict):
+                pref_lang = str((cfg.get("audio") or {}).get("preferred_language") or "en-US").strip()
+        except Exception:
+            pass
+        non_english = bool(pref_lang and not pref_lang.lower().startswith("en"))
+        return pref_lang, non_english
+
+    def set_game_local_stt(self, game_id: str, enabled: bool) -> dict:
+        """Enables or disables per-game Local Fast-Path STT (Parakeet CPU) and warms Cloud Live STT if needed."""
+        try:
+            res = self.game_mgr.set_local_stt_enabled(game_id, bool(enabled))
+            pref_lang, non_english = self._get_preferred_language_info()
+            if res.get("success") and getattr(self, "engine", None):
+                eng = self.engine
+                if (
+                    not enabled
+                    and getattr(eng, "is_running", False)
+                    and hasattr(eng, "is_game_economy_mode_active")
+                    and eng.is_game_economy_mode_active()
+                ):
+                    live_stt = getattr(eng, "_live_stt_client", None)
+                    if live_stt is None and hasattr(eng, "request_pipeline_sync"):
+                        eng.request_pipeline_sync(reason="Local STT toggled OFF")
+                    elif live_stt is not None and getattr(eng, "_loop", None) and eng._loop.is_running():
+                        import asyncio
+                        asyncio.run_coroutine_threadsafe(live_stt.ensure_connected(), eng._loop)
+            res["non_english_bypass"] = non_english
+            res["preferred_language"] = pref_lang
+            return res
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    # --- Per-Game Multi-Voice Character Roster & TTS Preview Endpoints ---
+
+    def get_game_character_roster(self, game_id: str) -> dict:
+        """Returns the Character Roster list, enabled state, and crew banter flag for `game_id`."""
+        try:
+            gid = (game_id or "").strip() or (self.game_mgr.data.get("active_profile") or "")
+            if not gid:
+                return {"success": False, "error": "No game selected.", "enabled": False, "crew_banter_enabled": False, "roster": []}
+            return {
+                "success": True,
+                "game_id": gid,
+                "enabled": self.game_mgr.is_character_roster_enabled(gid),
+                "crew_banter_enabled": self.game_mgr.get_crew_banter_flag(gid),
+                "roster": self.game_mgr.get_character_roster(gid),
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e), "enabled": False, "crew_banter_enabled": False, "roster": []}
+
+    def save_game_character_roster_member(self, game_id: str, member: dict) -> dict:
+        """Creates or updates a Character Roster entry for `game_id`."""
+        try:
+            res = self.game_mgr.save_character_roster_member(game_id, member)
+            if res.get("success") and getattr(self, "engine", None) and hasattr(self.engine, "request_pipeline_sync"):
+                if getattr(self.engine, "is_running", False) and self.game_mgr.is_character_roster_enabled(game_id):
+                    self.engine.request_pipeline_sync(reason="Character Roster updated")
+            return res
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def delete_game_character_roster_member(self, game_id: str, member_id: str) -> dict:
+        """Deletes a Character Roster entry for `game_id`."""
+        try:
+            res = self.game_mgr.delete_character_roster_member(game_id, member_id)
+            if res.get("success") and getattr(self, "engine", None) and hasattr(self.engine, "request_pipeline_sync"):
+                if getattr(self.engine, "is_running", False) and self.game_mgr.is_character_roster_enabled(game_id):
+                    self.engine.request_pipeline_sync(reason="Character Roster member deleted")
+            return res
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def set_game_character_roster_enabled(self, game_id: str, enabled: bool) -> dict:
+        """Enables or disables the multi-voice Character Roster for `game_id`."""
+        try:
+            res = self.game_mgr.set_character_roster_enabled(game_id, bool(enabled))
+            if res.get("success") and getattr(self, "engine", None) and hasattr(self.engine, "request_pipeline_sync"):
+                if getattr(self.engine, "is_running", False):
+                    self.engine.request_pipeline_sync(
+                        reason=f"Character Roster {'ON' if enabled else 'OFF'}"
+                    )
+            return res
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def set_game_crew_banter_enabled(self, game_id: str, enabled: bool) -> dict:
+        """Enables or disables Crew Banter for `game_id`."""
+        try:
+            res = self.game_mgr.set_crew_banter_enabled(game_id, bool(enabled))
+            if res.get("success") and getattr(self, "engine", None) and hasattr(self.engine, "request_pipeline_sync"):
+                if getattr(self.engine, "is_running", False) and self.game_mgr.is_character_roster_enabled(game_id):
+                    self.engine.request_pipeline_sync(
+                        reason=f"Crew Banter {'ON' if enabled else 'OFF'}"
+                    )
+            return res
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
+    def get_tts_voices_and_accents(self) -> dict:
+        """Returns all available GEMINI_VOICES and preset ACCENT_DIRECTIVES keys."""
+        try:
+            return {
+                "success": True,
+                "voices": list(GEMINI_VOICES),
+                "accents": list(ACCENT_DIRECTIVES.keys()),
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e), "voices": [], "accents": []}
+
+    def preview_tts_voice(
+        self,
+        voice_name: str,
+        accent: str = "default",
+        sample_text: Optional[str] = None,
+    ) -> dict:
+        """Plays a short inline TTS voice & accent preview without blocking the UI thread."""
+        try:
+            eng = getattr(self, "engine", None)
+            if eng is None:
+                return {"success": False, "error": "Audio engine unavailable."}
+            v_name = str(voice_name or "Achernar").strip() or "Achernar"
+            v_accent = str(accent or "default").strip() or "default"
+            text = str(sample_text or "").strip() or None
+
+            if hasattr(eng, "cancel_tts_preview"):
+                eng.cancel_tts_preview()
+
+            loop = getattr(eng, "_loop", None) or getattr(eng, "loop", None)
+            if loop is not None and getattr(loop, "is_running", lambda: False)():
+                import asyncio
+                asyncio.run_coroutine_threadsafe(
+                    eng.preview_tts_voice(v_name, accent=v_accent, sample_text=text),
+                    loop,
+                )
+            else:
+                import asyncio
+                import threading
+
+                def _bg_preview():
+                    try:
+                        asyncio.run(eng.preview_tts_voice(v_name, accent=v_accent, sample_text=text))
+                    except Exception as bg_err:
+                        logger.debug(f"[BRIDGE] Voice preview error: {bg_err}")
+
+                threading.Thread(target=_bg_preview, daemon=True, name="VoicePreviewThread").start()
+
+            return {"success": True, "voice": v_name, "accent": v_accent}
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     def add_game_memory(self, game_id: str, fact: str, category: str = "preference") -> dict:
         """Adds a manual per-game cross-session memory fact for `game_id`."""
         try:
@@ -4795,6 +4949,8 @@ class GuiBridge:
 
 
 
+        pref_lang, non_english_bypass = self._get_preferred_language_info()
+
         return {
 
             "active_profile": profiles_data.get("active_profile", ""),
@@ -4808,6 +4964,10 @@ class GuiBridge:
             "confirmation_level": self.game_mgr.get_confirmation_level() if hasattr(self.game_mgr, "get_confirmation_level") else "verbose",
 
             "game_mode_enabled": self.game_mgr.game_mode_enabled,
+
+            "preferred_language": pref_lang,
+
+            "non_english_bypass": non_english_bypass,
 
             "is_game_mode_active": self.game_mgr.is_game_mode_active(),
 

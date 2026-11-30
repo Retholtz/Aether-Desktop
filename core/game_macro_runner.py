@@ -216,14 +216,26 @@ def _extract_profile_npc_names(profile: Dict[str, Any], state_flags: Dict[str, A
             if not isinstance(m, dict):
                 continue
             cat = str(m.get("category") or "").lower()
-            if not any(k in cat for k in ("npc", "crew", "companion", "wing", "pilot")):
-                continue
             fact = str(m.get("fact") or m.get("text") or "").strip()
             if not fact:
                 continue
+            fact_low = fact.lower()
+            is_npc_cat = any(k in cat for k in ("npc", "crew", "companion", "wing", "pilot"))
+            is_npc_fact = any(k in fact_low for k in ("hired npc", "npc crew", "fighter pilot", "slf pilot", "crewmate", "crew member"))
+            if not is_npc_cat and not is_npc_fact:
+                continue
+            # Handle "Hired NPC is Ailany Stark" / "Fighter pilot: Ailany Stark"
+            m_after = re.search(
+                r"(?:hired\s+npc|npc\s+crew|crew\s+pilot|fighter\s+pilot|slf\s+pilot|crewmate|crew\s+member)\s*(?:is|named|:|-|—)\s*([A-Za-z][A-Za-z0-9'\-]+(?:\s+[A-Za-z][A-Za-z0-9'\-]+)?)",
+                fact,
+                flags=re.IGNORECASE,
+            )
+            if m_after:
+                _add(m_after.group(1))
+                continue
             # Extract leading name before delimiter (e.g. "Stark - hired NPC fighter pilot" or "Stark: pilot")
             m_lead = re.match(r"^([A-Za-z][A-Za-z0-9'\-]{1,24}(?:\s+[A-Za-z][A-Za-z0-9'\-]{1,24})?)\s*(?:[-:—(]|\bis\b|\bpilots\b|\bflies\b)", fact)
-            if m_lead:
+            if m_lead and m_lead.group(1).lower() not in ("hired npc", "npc crew", "fighter pilot", "crew member"):
                 _add(m_lead.group(1))
             elif len(fact.split()) <= 3:
                 _add(fact)

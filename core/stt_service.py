@@ -184,6 +184,7 @@ class ModularLiveSTTClient:
         self._active_turn = _LiveSTTTurnBuffer()
         self._pending_recv_turns: Deque[_LiveSTTTurnBuffer] = collections.deque()
         self._pending_finish_turns: Deque[_LiveSTTTurnBuffer] = collections.deque()
+        self._pending_pcm_buffer: Deque[bytes] = collections.deque(maxlen=40)
         self._end_sent_event = asyncio.Event()
         self._closed: bool = False
 
@@ -271,6 +272,7 @@ class ModularLiveSTTClient:
 
     async def close(self) -> None:
         self._closed = True
+        self._pending_pcm_buffer.clear()
         await self._drop_connection()
 
     async def _receive_loop(self, session: Any, ctx: Any = None) -> None:
@@ -317,20 +319,28 @@ class ModularLiveSTTClient:
                     pass
 
     async def send_pcm(self, pcm_bytes: bytes) -> bool:
-        """Streams a raw 16kHz 16-bit PCM frame into the active live STT session."""
+        """Streams raw 16kHz 16-bit PCM frames, buffering rolling pre-connect frames cleanly across reconnects."""
         if not pcm_bytes or self._closed:
             return False
-        if not await self.ensure_connected():
-            return False
+        self._pending_pcm_buffer.append(pcm_bytes)
+        if self._session is None:
+            if not await self.ensure_connected():
+                return False
+        current = pcm_bytes
         try:
-            await self._session.send_realtime_input(
-                audio=types.Blob(data=pcm_bytes, mime_type="audio/pcm;rate=16000")
-            )
-            self._active_turn.has_streamed_audio = True
+            while self._pending_pcm_buffer:
+                current = self._pending_pcm_buffer.popleft()
+                if current:
+                    await self._session.send_realtime_input(
+                        audio=types.Blob(data=current, mime_type="audio/pcm;rate=16000")
+                    )
+                    self._active_turn.has_streamed_audio = True
             self._end_sent_event.clear()
             return True
         except Exception as err:
             logger.debug(f"[STT LIVE] send_realtime_input error: {err}")
+            if current:
+                self._pending_pcm_buffer.appendleft(current)
             await self._drop_connection()
             return False
 
@@ -361,6 +371,7 @@ class ModularLiveSTTClient:
                     await self._drop_connection()
         else:
             self._active_turn = _LiveSTTTurnBuffer()
+        self._pending_pcm_buffer.clear()
         self._end_sent_event.set()
 
     async def finish_turn(self, timeout: float = 2.5) -> Optional[str]:

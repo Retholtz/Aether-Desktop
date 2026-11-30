@@ -1965,7 +1965,14 @@ class GameManager:
 
         # 5c. Co-Pilot Vibe, Free-Text Personality, Anti-Rote Variety & Adaptive Conversational Pacing
         if include_personality:
-            parts.append(self.build_copilot_personality_directive(profile))
+            roster_active = self.is_character_roster_enabled(active_id) and bool(
+                [m for m in self.get_character_roster(active_id) if m.get("enabled", True)]
+            )
+            parts.append(self.build_copilot_personality_directive(profile, include_vibe=not roster_active))
+            if roster_active:
+                roster_directive = self.build_character_roster_directive(active_id)
+                if roster_directive:
+                    parts.append(roster_directive)
 
         # 6. Strict Game Scope & Search Locking Directive
         game_title = profile.get("display_name", active_id)
@@ -2153,6 +2160,24 @@ class GameManager:
             profile["economy_mode"] = bool(enabled)
             self._save_profiles(self.data, target_game_id=game_id)
             return {"success": True, "game_id": game_id, "economy_mode": bool(enabled)}
+
+    def get_local_stt_enabled(self, game_id: Optional[str] = None) -> bool:
+        """Returns whether Local Fast-Path STT (Parakeet CPU) is enabled for `game_id` (defaults to True)."""
+        gid = game_id or self.data.get("active_profile", "")
+        profile = self.get_profile(gid) if gid else None
+        if not profile:
+            return True
+        return bool(profile.get("local_stt_enabled", True))
+
+    def set_local_stt_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables per-game Local Fast-Path STT (Parakeet) vs direct cloud audio routing."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            profile["local_stt_enabled"] = bool(enabled)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id, "local_stt_enabled": bool(enabled)}
 
     def set_game_memory_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
         """Enables or disables cross-session Game Memory persistence & injection for `game_id`."""
@@ -2517,6 +2542,362 @@ class GameManager:
             "custom_personality": str(profile.get("copilot_personality") or ""),
         }
 
+    # --- Per-Game Multi-Voice Character Roster (Game-Agnostic) ---
+
+    @staticmethod
+    def _slugify_roster_id(raw: str) -> str:
+        slug = re.sub(r"[^a-z0-9]+", "_", str(raw or "").strip().lower()).strip("_")
+        return slug or "character"
+
+    @staticmethod
+    def _normalize_roster_triggers(raw_triggers: Any) -> List[str]:
+        if isinstance(raw_triggers, str):
+            items = [p.strip().lower() for p in raw_triggers.split(",")]
+        elif isinstance(raw_triggers, (list, tuple, set)):
+            items = [str(p).strip().lower() for p in raw_triggers]
+        else:
+            items = []
+        seen = set()
+        out: List[str] = []
+        for item in items:
+            if item and item not in seen:
+                seen.add(item)
+                out.append(item)
+        return out
+
+    def _normalize_roster_member(self, raw: Dict[str, Any], fallback_idx: int = 1) -> Dict[str, Any]:
+        raw = raw if isinstance(raw, dict) else {}
+        name = str(raw.get("name") or "").strip()
+        position = str(raw.get("position") or "").strip()
+        if not name and position:
+            name = position
+        elif not position and name:
+            position = name
+        elif not name and not position:
+            name = f"Character {fallback_idx}"
+            position = "Companion"
+        raw_id = str(raw.get("id") or "").strip()
+        char_id = self._slugify_roster_id(raw_id or position or name)
+        voice = str(raw.get("voice") or "Achernar").strip() or "Achernar"
+        accent = str(raw.get("accent") or "default").strip() or "default"
+        misc = str(raw.get("misc") or "").strip()
+        triggers = self._normalize_roster_triggers(raw.get("triggers"))
+        return {
+            "id": char_id,
+            "name": name,
+            "position": position,
+            "voice": voice,
+            "accent": accent,
+            "misc": misc,
+            "triggers": triggers,
+            "is_primary": bool(raw.get("is_primary", False)),
+            "enabled": raw.get("enabled", True) is not False,
+        }
+
+    @staticmethod
+    def _enforce_single_primary_roster(roster: List[Dict[str, Any]]) -> None:
+        if not roster:
+            return
+        primaries = [m for m in roster if m.get("is_primary") and m.get("enabled", True)]
+        if not primaries:
+            primaries = [m for m in roster if m.get("is_primary")]
+        chosen = primaries[0] if primaries else (next((m for m in roster if m.get("enabled", True)), None) or roster[0])
+        for m in roster:
+            m["is_primary"] = (m is chosen)
+
+    def is_character_roster_enabled(self, game_id: Optional[str] = None) -> bool:
+        """Returns whether the multi-voice Character Roster is enabled for a game (default False = single Co-Pilot Vibe)."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return False
+        profile = self.get_profile(gid) or {}
+        return bool(profile.get("character_roster_enabled", False))
+
+    def set_character_roster_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables the per-game multi-voice Character Roster."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        if "character_roster" not in profile:
+            self.get_character_roster(game_id)
+        profile["character_roster_enabled"] = bool(enabled)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "enabled": bool(enabled),
+            "crew_banter_enabled": bool(profile.get("character_roster_crew_banter", False)),
+            "roster": self.get_character_roster(game_id),
+        }
+
+    def get_crew_banter_flag(self, game_id: Optional[str] = None) -> bool:
+        """Returns the persisted raw Crew Banter toggle for `game_id` (default False)."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return False
+        profile = self.get_profile(gid) or {}
+        return bool(profile.get("character_roster_crew_banter", False))
+
+    def is_crew_banter_enabled(self, game_id: Optional[str] = None) -> bool:
+        """Returns True only when Character Roster is enabled, Crew Banter is enabled, and >= 2 enabled characters exist."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid or not self.is_character_roster_enabled(gid):
+            return False
+        if not self.get_crew_banter_flag(gid):
+            return False
+        enabled_chars = [m for m in self.get_character_roster(gid) if m.get("enabled", True)]
+        return len(enabled_chars) >= 2
+
+    def set_crew_banter_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Persists the per-game Crew Banter toggle on `game_id`."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        profile["character_roster_crew_banter"] = bool(enabled)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "crew_banter_enabled": bool(enabled),
+        }
+
+    def get_character_roster(self, game_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Returns the saved Character Roster for `game_id`, hydrating once from the module's
+        `default_character_roster` if the profile has not yet initialized `character_roster`.
+        """
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return []
+        profile = self.get_profile(gid)
+        if not profile:
+            return []
+
+        if "character_roster" not in profile or profile.get("character_roster") is None:
+            seeded: List[Dict[str, Any]] = []
+            try:
+                from core.game_modules import get_module_for_game
+                mod = get_module_for_game(gid, profile=profile)
+                defaults = (mod.get("default_character_roster") if isinstance(mod, dict) else None) or []
+                for idx, entry in enumerate(defaults, 1):
+                    if isinstance(entry, dict):
+                        seeded.append(self._normalize_roster_member(entry, fallback_idx=idx))
+            except Exception as e:
+                logger.debug(f"[ROSTER] Default module hydration skipped for '{gid}': {e}")
+            self._enforce_single_primary_roster(seeded)
+            profile["character_roster"] = seeded
+            self._save_profiles(self.data, target_game_id=gid)
+            return [dict(m, triggers=list(m.get("triggers") or [])) for m in seeded]
+
+        raw_list = profile.get("character_roster")
+        if not isinstance(raw_list, list):
+            return []
+        normalized = [
+            self._normalize_roster_member(entry, fallback_idx=idx)
+            for idx, entry in enumerate(raw_list, 1)
+            if isinstance(entry, dict)
+        ]
+        if normalized:
+            self._enforce_single_primary_roster(normalized)
+        profile["character_roster"] = normalized
+        return [dict(m, triggers=list(m.get("triggers") or [])) for m in normalized]
+
+    def save_character_roster_member(self, game_id: str, member: Dict[str, Any]) -> Dict[str, Any]:
+        """Creates or updates a Character Roster entry by `id`, enforcing a single primary invariant."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        if not isinstance(member, dict):
+            return {"success": False, "error": "Invalid character payload."}
+
+        roster = self.get_character_roster(game_id)
+        req_id = str(member.get("id") or "").strip()
+        norm = self._normalize_roster_member(member, fallback_idx=len(roster) + 1)
+
+        existing_idx = next(
+            (i for i, m in enumerate(roster) if m.get("id", "").lower() == norm["id"].lower()),
+            None,
+        )
+        if req_id and existing_idx is not None:
+            roster[existing_idx] = norm
+        elif not req_id and existing_idx is not None:
+            base_id = norm["id"]
+            suffix = 2
+            existing_ids = {m.get("id", "").lower() for m in roster}
+            while f"{base_id}_{suffix}" in existing_ids:
+                suffix += 1
+            norm["id"] = f"{base_id}_{suffix}"
+            roster.append(norm)
+        else:
+            roster.append(norm)
+
+        if norm.get("is_primary"):
+            for m in roster:
+                m["is_primary"] = (m["id"] == norm["id"])
+        else:
+            self._enforce_single_primary_roster(roster)
+
+        profile["character_roster"] = roster
+        self._save_profiles(self.data, target_game_id=game_id)
+        saved_copy = next((dict(m, triggers=list(m.get("triggers") or [])) for m in roster if m["id"] == norm["id"]), norm)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "member": saved_copy,
+            "roster": [dict(m, triggers=list(m.get("triggers") or [])) for m in roster],
+        }
+
+    def delete_character_roster_member(self, game_id: str, member_id: str) -> Dict[str, Any]:
+        """Removes a Character Roster member and promotes a remaining enabled character if primary was deleted."""
+        profile = self.get_profile(game_id)
+        if not profile:
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        roster = self.get_character_roster(game_id)
+        target = str(member_id or "").strip().lower()
+        new_roster = [m for m in roster if str(m.get("id") or "").strip().lower() != target]
+        if len(new_roster) == len(roster):
+            return {"success": False, "error": f"Character '{member_id}' not found."}
+        if new_roster:
+            self._enforce_single_primary_roster(new_roster)
+        profile["character_roster"] = new_roster
+        self._save_profiles(self.data, target_game_id=game_id)
+        return {
+            "success": True,
+            "game_id": game_id,
+            "deleted_id": member_id,
+            "roster": [dict(m, triggers=list(m.get("triggers") or [])) for m in new_roster],
+        }
+
+    def detect_addressed_roster_character(self, game_id: Optional[str], user_text: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Matches direct character addressing at the start of `user_text` (e.g. 'Seraphina, ...' or 'Hey Tactical ...')."""
+        if not user_text or not self.is_character_roster_enabled(game_id):
+            return None
+        roster = [m for m in self.get_character_roster(game_id) if m.get("enabled", True)]
+        if not roster:
+            return None
+        clean_text = re.sub(r"^(?:hey|hi|yo|ok|okay|uh|um)[,\s]+", "", str(user_text).strip(), flags=re.IGNORECASE)
+        if not clean_text:
+            return None
+
+        candidates: List[Tuple[str, Dict[str, Any]]] = []
+        for m in roster:
+            for alias in (m.get("name"), m.get("position"), m.get("id")):
+                alias_s = str(alias or "").strip()
+                if alias_s:
+                    candidates.append((alias_s, m))
+        candidates.sort(key=lambda item: len(item[0]), reverse=True)
+
+        for alias_s, member in candidates:
+            pattern = rf"^{re.escape(alias_s)}(?:[,:!?\-—]|\s|$)"
+            if re.match(pattern, clean_text, flags=re.IGNORECASE):
+                return member
+        return None
+
+    def resolve_roster_character(
+        self,
+        game_id: Optional[str] = None,
+        char_id: Optional[str] = None,
+        topic_hint: Optional[str] = None,
+        user_text: Optional[str] = None,
+        require_enabled: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Resolves the best Character Roster entry via:
+        1. Exact case-insensitive match on `char_id` against `id`, `name`, or `position`
+        2. Direct addressing match at the start of `user_text`
+        3. Trigger keyword match against `topic_hint`
+        4. Fallback to the `is_primary=True` enabled character
+        """
+        gid = game_id or self.data.get("active_profile")
+        if not gid:
+            return None
+        if require_enabled and not self.is_character_roster_enabled(gid):
+            return None
+        roster = [m for m in self.get_character_roster(gid) if m.get("enabled", True)]
+        if not roster:
+            return None
+
+        # 1. Exact match on char_id (id, name, or position)
+        if char_id:
+            needle = str(char_id).strip().lower()
+            needle_slug = self._slugify_roster_id(needle)
+            for m in roster:
+                if (
+                    str(m.get("id") or "").strip().lower() == needle
+                    or str(m.get("id") or "").strip().lower() == needle_slug
+                    or str(m.get("name") or "").strip().lower() == needle
+                    or str(m.get("position") or "").strip().lower() == needle
+                ):
+                    return m
+
+        # 2. Direct addressing in user_text
+        if user_text:
+            addressed = self.detect_addressed_roster_character(gid, user_text)
+            if addressed:
+                return addressed
+
+        # 3. Deterministic trigger keyword match against topic_hint
+        if topic_hint:
+            hint_low = str(topic_hint).lower()
+            best_member = None
+            best_score = 0
+            for m in roster:
+                score = 0
+                for trig in (m.get("triggers") or []):
+                    t_low = str(trig or "").strip().lower()
+                    if not t_low:
+                        continue
+                    if re.search(rf"(?<![a-z0-9]){re.escape(t_low)}(?![a-z0-9])", hint_low):
+                        score += 2
+                    elif t_low in hint_low:
+                        score += 1
+                if score > best_score:
+                    best_score = score
+                    best_member = m
+            if best_member is not None:
+                return best_member
+
+        # 4. Primary fallback
+        return next((m for m in roster if m.get("is_primary")), None) or roster[0]
+
+    def build_character_roster_directive(self, game_id: Optional[str] = None) -> str:
+        """Builds a compact, cache-friendly CHARACTER ROSTER prompt block when enabled."""
+        gid = game_id or self.data.get("active_profile")
+        if not gid or not self.is_character_roster_enabled(gid):
+            return ""
+        roster = [m for m in self.get_character_roster(gid) if m.get("enabled", True)]
+        if not roster:
+            return ""
+        lines = [
+            "=== CHARACTER ROSTER (MULTI-VOICE COMPANIONS) ===",
+            "Active crew/companions for this game:",
+        ]
+        for m in roster:
+            cid = m.get("id", "")
+            cname = m.get("name", "")
+            cpos = m.get("position", "")
+            role_lbl = f"{cname} ({cpos})" if (cpos and cpos.lower() != cname.lower()) else cname
+            prim = " [PRIMARY]" if m.get("is_primary") else ""
+            trigs = ", ".join(m.get("triggers") or []) or "general"
+            misc = str(m.get("misc") or "").strip()
+            note = f" | Persona: {misc}" if misc else ""
+            lines.append(f"- [{cid}] {role_lbl}{prim} | Triggers: {trigs}{note}")
+        lines.extend([
+            "ROUTING RULES:",
+            "- Prefix EVERY response with `[CHAR:<id>]` indicating which character is speaking.",
+            "- If the turn starts with `[ADDRESSED_CHARACTER: <id>]`, that character MUST respond.",
+            "- Otherwise pick the character whose position/triggers match the topic, or default to the `[PRIMARY]` character.",
+            "- Stay fully in that character's persona and never speak the `[CHAR:...]` tag aloud as prose.",
+        ])
+        if self.is_crew_banter_enabled(gid):
+            lines.extend([
+                "CREW BANTER (ENABLED):",
+                "- When a callout, lore/science tidbit, navigation update, or political/security remark naturally invites a cross-station reaction from another crew member (e.g., Navigation makes a route callout and First Officer quips; First Officer shares ship/science lore and Science/Engineering adds a follow-up; or political/security news prompts Tactical/Combat to weigh in), you may emit a brief 2-speaker exchange with EACH speaker on its own line prefixed by `[CHAR:<id>]`.",
+                "- When reacting to or building on another crew member's remark, occasionally address or refer to them by their configured Name (e.g., 'Good catch, Fenrir' or 'What do you think, Data?').",
+                "- Keep Crew Banter concise (max 2 speakers total, 1 short reaction sentence for the second speaker) and keep routine terse action confirmations single-speaker.",
+            ])
+        return "\n".join(lines)
+
     def record_session_location(self, name: str, kind: str, sector: str) -> None:
         """
         Records a typed in-session location mapping (e.g. Port / Settlement / Carrier -> parent Sector)
@@ -2749,7 +3130,7 @@ class GameManager:
             return {"heard": heard_clean, "corrected": target_low, "source": "auto"}
         return None
 
-    def build_copilot_personality_directive(self, profile: Dict[str, Any]) -> str:
+    def build_copilot_personality_directive(self, profile: Dict[str, Any], include_vibe: bool = True) -> str:
         """Builds an engaging, non-rote personality & adaptive-pacing directive for Game Mode."""
         vibe = str((profile or {}).get("copilot_vibe") or "witty").strip().lower()
         custom = str((profile or {}).get("copilot_personality") or "").strip()
@@ -2773,39 +3154,43 @@ class GameManager:
                 "- Only expand to 1-2 short sentences when answering a direct question or explaining an error/choice.\n"
             )
 
-        vibe_descriptions = {
-            "witty": (
-                "VOICE & VIBE — WITTY & ENGAGING:\n"
-                "- Sound like a quick-witted, warm, genuinely fun companion riding shotgun — NOT a polite butler or corporate AI.\n"
-                "- Use natural spoken contractions (\"we're\", \"that's\", \"let's\", \"got it\"), playful banter, dry humor, and lively reactions to the moment.\n"
-                "- Example rhythm (improvise fresh lines, never copy verbatim): \"Engines dead — parked and waiting on you.\", "
-                "\"Spooling up the drive, hang onto your coffee.\", \"Map's up — where are we headed?\", "
-                "\"Careful, the local faction runs this turf and they aren't exactly rolling out the welcome mat.\""
-            ),
-            "tactical": (
-                "VOICE & VIBE — TACTICAL / FLIGHT-DECK PRO:\n"
-                "- Sharp, seasoned, confident co-pilot with crisp situational awareness, calm focus, and authentic crew-chief cadence.\n"
-                "- Example rhythm: \"All stop. Holding position.\", \"Drive's hot — punch it on your mark.\", \"Contacts up, requesting clearance.\""
-            ),
-            "cinematic": (
-                "VOICE & VIBE — CINEMATIC / DRAMATIC:\n"
-                "- Evocative, immersive, and rich with atmosphere — lean into the scale, tension, and wonder of the world around you.\n"
-                "- Example rhythm: \"Engines cut — dead quiet out here.\", \"Charging the drive... let's tear open the dark.\""
-            ),
-            "terse": (
-                "VOICE & VIBE — TERSE / MINIMAL:\n"
-                "- Ultra-brief, razor-sharp 2-to-5-word callouts on routine actions; expand naturally only when the player asks an open question.\n"
-                "- Example rhythm: \"Full stop.\", \"Gear down.\", \"Map open.\", \"Heat sink out.\""
-            ),
-        }
-        vibe_block = vibe_descriptions.get(vibe, vibe_descriptions["witty"])
-        custom_block = (
-            f"\nCUSTOM USER PERSONALITY INSTRUCTIONS (HIGHEST PRIORITY — ALWAYS HONOR THIS VOICE):\n{custom}\n"
-            if custom
-            else ""
-        )
-        if conf_block:
-            custom_block = f"{custom_block}{conf_block}"
+        if include_vibe:
+            vibe_descriptions = {
+                "witty": (
+                    "VOICE & VIBE — WITTY & ENGAGING:\n"
+                    "- Sound like a quick-witted, warm, genuinely fun companion riding shotgun — NOT a polite butler or corporate AI.\n"
+                    "- Use natural spoken contractions (\"we're\", \"that's\", \"let's\", \"got it\"), playful banter, dry humor, and lively reactions to the moment.\n"
+                    "- Example rhythm (improvise fresh lines, never copy verbatim): \"Engines dead — parked and waiting on you.\", "
+                    "\"Spooling up the drive, hang onto your coffee.\", \"Map's up — where are we headed?\", "
+                    "\"Careful, the local faction runs this turf and they aren't exactly rolling out the welcome mat.\""
+                ),
+                "tactical": (
+                    "VOICE & VIBE — TACTICAL / FLIGHT-DECK PRO:\n"
+                    "- Sharp, seasoned, confident co-pilot with crisp situational awareness, calm focus, and authentic crew-chief cadence.\n"
+                    "- Example rhythm: \"All stop. Holding position.\", \"Drive's hot — punch it on your mark.\", \"Contacts up, requesting clearance.\""
+                ),
+                "cinematic": (
+                    "VOICE & VIBE — CINEMATIC / DRAMATIC:\n"
+                    "- Evocative, immersive, and rich with atmosphere — lean into the scale, tension, and wonder of the world around you.\n"
+                    "- Example rhythm: \"Engines cut — dead quiet out here.\", \"Charging the drive... let's tear open the dark.\""
+                ),
+                "terse": (
+                    "VOICE & VIBE — TERSE / MINIMAL:\n"
+                    "- Ultra-brief, razor-sharp 2-to-5-word callouts on routine actions; expand naturally only when the player asks an open question.\n"
+                    "- Example rhythm: \"Full stop.\", \"Gear down.\", \"Map open.\", \"Heat sink out.\""
+                ),
+            }
+            vibe_block = vibe_descriptions.get(vibe, vibe_descriptions["witty"])
+            custom_block = (
+                f"\nCUSTOM USER PERSONALITY INSTRUCTIONS (HIGHEST PRIORITY — ALWAYS HONOR THIS VOICE):\n{custom}\n"
+                if custom
+                else ""
+            )
+            if conf_block:
+                custom_block = f"{custom_block}{conf_block}"
+        else:
+            vibe_block = ""
+            custom_block = conf_block.lstrip("\n") if conf_block else ""
 
         resp_len = str(profile.get("response_length") or "balanced").strip().lower()
         if resp_len == "concise":

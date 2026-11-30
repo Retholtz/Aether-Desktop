@@ -12,6 +12,52 @@
   ],
   "universe_name": "Milky Way",
   "default_callsign": "Commander",
+  "default_character_roster": [
+    {
+      "id": "first_officer",
+      "name": "First Officer",
+      "position": "First Officer",
+      "voice": "Sulafat",
+      "accent": "british",
+      "misc": "Primary bridge companion. Witty, observant, and steady under pressure.",
+      "triggers": ["general", "docking", "station", "mission"],
+      "is_primary": true,
+      "enabled": true
+    },
+    {
+      "id": "navigation",
+      "name": "Navigation",
+      "position": "Navigation",
+      "voice": "Achernar",
+      "accent": "default",
+      "misc": "Astrogation and route specialist. Crisp, precise jump and fuel callouts.",
+      "triggers": ["route", "jump", "plotter", "fuel", "star", "system"],
+      "is_primary": false,
+      "enabled": true
+    },
+    {
+      "id": "tactical",
+      "name": "Tactical",
+      "position": "Tactical / Combat",
+      "voice": "Charon",
+      "accent": "irish",
+      "misc": "Weapons and defense officer. Calm, sharp threat assessments in combat.",
+      "triggers": ["combat", "shields", "hull", "weapons", "target", "pips", "heat"],
+      "is_primary": false,
+      "enabled": true
+    },
+    {
+      "id": "science",
+      "name": "Science",
+      "position": "Science",
+      "voice": "Despina",
+      "accent": "scottish",
+      "misc": "Exobiology and planetary scanner specialist. Curious, enthusiastic about discoveries.",
+      "triggers": ["exobiology", "scan", "fss", "dss", "planet", "bio"],
+      "is_primary": false,
+      "enabled": true
+    }
+  ],
   "local_profile": {
     "source_type": "jsonl_glob",
     "paths": [

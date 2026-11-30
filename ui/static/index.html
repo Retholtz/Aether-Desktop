@@ -234,6 +234,10 @@
                         <input type="checkbox" id="chk-game-economy-mode" />
                         <span>Economy Mode</span>
                       </label>
+                      <label class="game-multi-char-label" for="chk-game-local-stt" title="Uses offline CPU Parakeet STT ($0.00, ~80ms local keybinds). Uncheck to route voice directly to cloud audio (enables non-English & vocal tone, frees ~650MB RAM, but adds cloud latency/cost to keybinds).">
+                        <input type="checkbox" id="chk-game-local-stt" checked />
+                        <span>Local Fast-Path STT (Parakeet)</span>
+                      </label>
                       <label class="game-multi-char-label" for="chk-game-multiple-characters" title="When ON, Aether uses screen vision to match the active protagonist from your semicolon-separated callsigns instead of picking randomly.">
                         <input type="checkbox" id="chk-game-multiple-characters" />
                         <span>Multiple Main Characters</span>
@@ -241,6 +245,7 @@
                       <label for="input-game-callsign" title="Optional in-game callsign(s) separated by ';' (e.g. Michael; Captain; Ace). Leave blank for no callsign.">Callsign:</label>
                       <input type="text" id="input-game-callsign" class="hud-select game-callsign-input" placeholder="Blank (none) or e.g. Michael; Captain" title="Optional in-game callsign(s) separated by ';' (e.g. Michael; Captain; Ace). Leave blank for no callsign." />
                     </div>
+                    <span id="game-local-stt-notice" class="field-hint" style="font-size: 0.74rem; color: #f59e0b; display: none; width: 100%; margin-top: 4px;"></span>
                   </div>
 
                   <!-- Row B: Game Module & Calibration Tools -->
@@ -291,22 +296,10 @@
                     </div>
                   </div>
 
-                  <!-- Row D: Co-Pilot Vibe & Custom Personality -->
+                  <!-- Row D: Confirmations, Response Length, Chit-Chat & Telemetry Sync -->
                   <div class="game-settings-row" style="display: flex; flex-direction: column; align-items: flex-start; gap: 6px; border-bottom: none; padding-bottom: 0;">
-                    <div class="game-setting-field" style="width: 100%; flex-wrap: wrap;">
-                      <label for="select-game-copilot-vibe" class="game-setting-label" title="Choose your co-pilot's conversational vibe and energy for this game.">Co-Pilot Vibe:</label>
-                      <select id="select-game-copilot-vibe" class="hud-select" style="width: auto; min-width: 190px;">
-                        <option value="witty">🎭 Witty &amp; Engaging</option>
-                        <option value="tactical">🎖️ Tactical / Flight-Deck Pro</option>
-                        <option value="cinematic">🎬 Cinematic / Dramatic</option>
-                        <option value="terse">⚡ Terse / Minimal</option>
-                      </select>
-                      <span id="copilot-vibe-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
-                    </div>
-                    <textarea id="textarea-game-copilot-personality" class="modal-input" rows="2" style="width: 100%; resize: vertical; font-size: 0.8rem; line-height: 1.4;" placeholder="Optional custom co-pilot personality (free text) — e.g. Dry humor, playful banter, observant wingman, concise tactical callouts..."></textarea>
-
                     <!-- Per-Game Action Confirmations (Separate from Chit-Chat) -->
-                    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 8px; padding-top: 10px; border-top: 1px solid rgba(148, 163, 184, 0.12); width: 100%;">
+                    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 2px; width: 100%;">
                       <span class="game-setting-label" style="min-width: auto;" title="Per-game setting controlling how Aether confirms actions &amp; commands (separate from Chit-Chat). Can also be changed by voice: 'silent confirmations', 'succinct confirmations', or 'verbose confirmations'.">Confirmations:</span>
                       <label class="game-multi-char-label" for="radio-game-conf-silent" title="Silent: executes commands silently with no confirmation (lowest cost). Only speaks if Aether has a question, hits an error/snag, or you ask a question.">
                         <input type="radio" name="gameConfirmationLevel" id="radio-game-conf-silent" value="silent" />
@@ -437,6 +430,78 @@
 
                 <!-- Optional Per-Game Custom Panel Slot (mounted from game_modules/<game_id>/panel.html) -->
                 <div id="game-custom-panel-slot" style="display: none; margin-top: 16px;"></div>
+
+                <!-- Voice Persona & Multi-Voice Character Roster Card (Above Special Instructions) -->
+                <section class="game-card" id="card-game-voice-roster" style="margin-top: 16px;">
+                  <div class="game-card-header card-header-flex" style="margin-bottom: 10px;">
+                    <div>
+                      <h3>🎭 CO-PILOT VOICE &amp; CHARACTER ROSTER</h3>
+                      <p class="subtitle field-hint">Default single-voice Co-Pilot Vibe, or enable Character Roster for multi-voice crew &amp; custom TTS accents.</p>
+                    </div>
+                  </div>
+
+                  <!-- Single-Voice Co-Pilot Vibe & Custom Personality (active when Character Roster is OFF) -->
+                  <div id="copilot-vibe-wrapper" style="display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%;">
+                    <div class="game-setting-field" style="width: 100%; flex-wrap: wrap; gap: 10px;">
+                      <label for="select-game-copilot-vibe" class="game-setting-label" title="Choose your co-pilot's conversational vibe and energy for this game.">Co-Pilot Vibe:</label>
+                      <select id="select-game-copilot-vibe" class="hud-select" style="width: auto; min-width: 190px;">
+                        <option value="witty">🎭 Witty &amp; Engaging</option>
+                        <option value="tactical">🎖️ Tactical / Flight-Deck Pro</option>
+                        <option value="cinematic">🎬 Cinematic / Dramatic</option>
+                        <option value="terse">⚡ Terse / Minimal</option>
+                      </select>
+                      <span id="copilot-vibe-override-badge" class="roster-override-badge hidden">Overridden by active Character Roster</span>
+                      <span id="copilot-vibe-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
+                    </div>
+                    <textarea id="textarea-game-copilot-personality" class="modal-input" rows="2" style="width: 100%; resize: vertical; font-size: 0.8rem; line-height: 1.4;" placeholder="Optional custom co-pilot personality (free text) — e.g. Dry humor, playful banter, observant wingman, concise tactical callouts..."></textarea>
+                  </div>
+
+                  <!-- Collapsible Multi-Voice Character Roster Accordion -->
+                  <div class="plotter-accordion collapsed" id="roster-card-characters" style="margin-top: 14px; border: 1px solid rgba(148, 163, 184, 0.14); border-radius: 8px;">
+                    <div class="plotter-accordion-header" id="roster-header-characters" role="button" tabindex="0" aria-expanded="false">
+                      <div class="plotter-header-left">
+                        <span class="plotter-accordion-chevron" id="roster-chevron-characters">▸</span>
+                        <div>
+                          <div class="plotter-title-row">
+                            <h3>🎙️ CHARACTER ROSTER</h3>
+                            <span class="plotter-subtitle">Multi-voice companions &amp; custom TTS accents</span>
+                          </div>
+                          <div class="plotter-summary-pill" id="roster-summary-characters">Off • Single Co-Pilot Vibe</div>
+                        </div>
+                      </div>
+                      <div class="plotter-header-actions" id="roster-actions-characters" style="display: flex; align-items: center; gap: 10px;">
+                        <label class="game-multi-char-label" for="chk-game-character-roster-enabled" title="When enabled, Character Roster overrides the single Co-Pilot Vibe and routes replies across your configured voices.">
+                          <input type="checkbox" id="chk-game-character-roster-enabled" />
+                          <span>Enable Roster</span>
+                        </label>
+                        <label class="game-multi-char-label eddn-option-disabled" id="lbl-game-crew-banter" for="chk-game-crew-banter" title="Allow crew members to chime in on each other's callouts, lore, or political remarks.">
+                          <input type="checkbox" id="chk-game-crew-banter" disabled />
+                          <span>💬 Crew Banter</span>
+                        </label>
+                        <button type="button" id="btn-add-roster-character" class="btn-secondary-sm" title="Add a new character voice persona">+ Add Character</button>
+                      </div>
+                    </div>
+                    <div class="plotter-accordion-body" id="roster-body-characters">
+                      <div class="plotter-meta-strip" id="roster-meta-characters">
+                        <span>Address any character by name or position, or let Aether route automatically by topic.</span>
+                      </div>
+                      <table class="game-table plotter-table" id="table-character-roster">
+                        <thead>
+                          <tr>
+                            <th style="width: 22%;">Character</th>
+                            <th style="width: 17%;">Position</th>
+                            <th style="width: 21%;">Voice &amp; Accent</th>
+                            <th>Triggers / Misc</th>
+                            <th style="width: 120px; text-align: right;">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody id="tbody-character-roster">
+                          <tr><td colspan="5" class="plotter-empty-cell">No custom characters configured. Click + Add Character to create a voice persona.</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </section>
 
                 <!-- Special Instructions / Setup Notes Card -->
                 <section class="game-card" id="card-game-special-instructions" style="margin-top: 16px;">
@@ -1679,23 +1744,30 @@
                     <!-- Voice Accent / Dialect (Gemini) -->
                     <div class="form-group" id="voiceAccentGroup">
                       <label for="select-voice-accent">Voice Accent / Dialect (Gemini)</label>
-                      <select id="select-voice-accent" class="hud-select">
-                        <option value="default" selected>Default (Native / Standard)</option>
-                        <option value="British">British (Received Pronunciation / BBC English)</option>
-                        <option value="Cockney">British (Cockney / East London)</option>
-                        <option value="Scottish">Scottish</option>
-                        <option value="Irish">Irish</option>
-                        <option value="Australian">Australian</option>
-                        <option value="American Southern">American (Southern / Texan)</option>
-                        <option value="American New York">American (New York)</option>
-                        <option value="French">French Accent</option>
-                        <option value="German">German Accent</option>
-                        <option value="Italian">Italian Accent</option>
-                        <option value="Spanish">Spanish Accent</option>
-                        <option value="Indian">Indian Accent</option>
-                        <option value="Japanese">Japanese Accent</option>
-                      </select>
-                      <span class="field-hint input-hint">Natural language vocal accent steering (e.g. Puck + British).</span>
+                      <div style="display: flex; gap: 8px; align-items: center;">
+                        <select id="select-voice-accent" class="hud-select" style="flex: 1;">
+                          <option value="default" selected>Default (Native / Standard)</option>
+                          <option value="British">British (Received Pronunciation / BBC English)</option>
+                          <option value="Cockney">British (Cockney / East London)</option>
+                          <option value="Scottish">Scottish</option>
+                          <option value="Irish">Irish</option>
+                          <option value="Australian">Australian</option>
+                          <option value="American Southern">American (Southern / Texan)</option>
+                          <option value="American New York">American (New York)</option>
+                          <option value="French">French Accent</option>
+                          <option value="German">German Accent</option>
+                          <option value="Italian">Italian Accent</option>
+                          <option value="Spanish">Spanish Accent</option>
+                          <option value="Indian">Indian Accent</option>
+                          <option value="Japanese">Japanese Accent</option>
+                          <option value="__custom__">Custom...</option>
+                        </select>
+                        <button type="button" id="btn-test-general-voice" class="btn-secondary-sm" style="white-space: nowrap; padding: 7px 11px;" title="Preview selected voice and accent">🔊 Test Voice</button>
+                      </div>
+                      <div id="general-custom-accent-row" class="hidden" style="margin-top: 6px;">
+                        <input type="text" id="input-general-custom-accent" class="hud-input" placeholder="Enter custom accent (e.g., Welsh, Cajun, South African, Transatlantic)..." autocomplete="off" />
+                      </div>
+                      <span class="field-hint input-hint">Natural language vocal accent steering (e.g. Puck + British or a custom accent).</span>
                     </div>
 
                     <!-- Voice Pacing / Speed (Gemini TTS) -->
@@ -3986,6 +4058,79 @@
       <div class="modal-footer">
         <button type="button" id="btn-cancel-add-keybind" class="btn-secondary-sm" style="padding: 7px 16px;">Cancel</button>
         <button type="button" id="btn-confirm-add-keybind" class="btn-primary-sm" style="padding: 7px 18px;">Save Keybind</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add / Edit Roster Character -->
+  <div id="modal-roster-character" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width: 560px; width: 92%;">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span style="font-size: 1.2rem;">🎙️</span>
+          <h3 id="modal-roster-char-title" style="margin: 0; font-size: 1rem; color: var(--text-main);">Add Character Persona</h3>
+        </div>
+        <button type="button" class="modal-close-btn" id="btn-close-roster-char-modal" title="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="input-roster-char-id" />
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+          <div class="modal-field">
+            <label for="input-roster-char-name" class="modal-label">Name <span style="color: #ef4444;">*</span></label>
+            <input type="text" id="input-roster-char-name" class="modal-input" placeholder="e.g., Seraphina" autocomplete="off" />
+          </div>
+          <div class="modal-field">
+            <label for="input-roster-char-position" class="modal-label">Position / Role <span style="color: #ef4444;">*</span></label>
+            <input type="text" id="input-roster-char-position" class="modal-input" list="datalist-roster-positions" placeholder="e.g., First Officer" autocomplete="off" />
+            <datalist id="datalist-roster-positions">
+              <option value="Companion"></option>
+              <option value="Co-Pilot"></option>
+              <option value="First Officer"></option>
+              <option value="Navigation"></option>
+              <option value="Tactical / Combat"></option>
+              <option value="Lore / Intel"></option>
+              <option value="Science"></option>
+            </datalist>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 4px;">
+          <div class="modal-field">
+            <label for="select-roster-char-voice" class="modal-label">TTS Voice</label>
+            <select id="select-roster-char-voice" class="modal-input"></select>
+          </div>
+          <div class="modal-field">
+            <label for="select-roster-char-accent" class="modal-label">Accent</label>
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <select id="select-roster-char-accent" class="modal-input" style="flex: 1;"></select>
+              <button type="button" id="btn-roster-test-voice" class="btn-secondary-sm" style="white-space: nowrap; padding: 7px 10px;" title="Preview selected voice and accent">🔊 Test Voice</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-field hidden" id="roster-custom-accent-row">
+          <label for="input-roster-char-custom-accent" class="modal-label">Custom Accent</label>
+          <input type="text" id="input-roster-char-custom-accent" class="modal-input" placeholder="e.g., Welsh, Cajun, South African, Transatlantic..." autocomplete="off" />
+        </div>
+
+        <div class="modal-field">
+          <label for="textarea-roster-char-misc" class="modal-label">Misc / Personality Matrix</label>
+          <textarea id="textarea-roster-char-misc" class="modal-input" rows="3" style="resize: vertical;" placeholder="Personality matrix: Witty and charming, loyal, dry sense of humor..."></textarea>
+        </div>
+
+        <div class="modal-field">
+          <label for="input-roster-char-triggers" class="modal-label">Handles / Triggers (comma-separated, optional)</label>
+          <input type="text" id="input-roster-char-triggers" class="modal-input" placeholder="e.g., route, combat, lore, crafting" autocomplete="off" />
+        </div>
+
+        <label class="game-multi-char-label" for="chk-roster-char-primary" style="margin-top: 6px;">
+          <input type="checkbox" id="chk-roster-char-primary" />
+          <span>★ Primary / Default Character (used for general replies &amp; Live Mode)</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-roster-char" class="btn-secondary-sm" style="padding: 7px 16px;">Cancel</button>
+        <button type="button" id="btn-save-roster-char" class="btn-primary-sm" style="padding: 7px 18px;">Save Character</button>
       </div>
     </div>
   </div>

@@ -94,8 +94,15 @@ def evaluate_trigger_condition(condition: str, state: Optional[Dict[str, Any]], 
     return True
 
 
-def _dispatch_engine_proactive_prompt(engine: Any, prompt: str) -> bool:
-    """Safely schedules `engine.inject_tactical_alert(prompt)` on the engine's asyncio loop."""
+def _dispatch_engine_proactive_prompt(
+    engine: Any,
+    prompt: str,
+    voice_name: Optional[str] = None,
+    voice_accent: Optional[str] = None,
+    topic_hint: Optional[str] = None,
+    character_id: Optional[str] = None,
+) -> bool:
+    """Safely schedules `engine.inject_tactical_alert(prompt, ...)` on the engine's asyncio loop."""
     if engine is None or not prompt:
         return False
     if not getattr(engine, "is_running", False):
@@ -108,7 +115,17 @@ def _dispatch_engine_proactive_prompt(engine: Any, prompt: str) -> bool:
     loop = getattr(engine, "loop", None) or getattr(engine, "_loop", None)
     try:
         if loop is not None and getattr(loop, "is_running", lambda: False)():
-            asyncio.run_coroutine_threadsafe(coro_fn(prompt), loop)
+            try:
+                coro = coro_fn(
+                    prompt,
+                    voice_name=voice_name,
+                    voice_accent=voice_accent,
+                    topic_hint=topic_hint,
+                    character_id=character_id,
+                )
+            except TypeError:
+                coro = coro_fn(prompt)
+            asyncio.run_coroutine_threadsafe(coro, loop)
             return True
     except Exception as e:
         logger.debug("[TRIGGERS] Failed scheduling proactive prompt: %s", e)
@@ -337,11 +354,43 @@ class GameTriggerEngine:
             except Exception:
                 text = raw_text
             prompt_txt = f"[AUTO-TRIGGER CALLOUT] Deliver this concise in-character update to the player right now: {text}"
-            sent = _dispatch_engine_proactive_prompt(self.engine, prompt_txt)
+            resolved_voice = None
+            resolved_accent = None
+            char_id = str(rule.get("character_id") or rule.get("character_role") or "").strip() or None
+            topic_hint = f"{rule_name} {rule.get('event_name') or ''} {text}".strip()
+            try:
+                if self.game_manager and hasattr(self.game_manager, "resolve_roster_character"):
+                    rc = self.game_manager.resolve_roster_character(
+                        game_id,
+                        char_id=char_id,
+                        topic_hint=topic_hint,
+                    )
+                    if rc:
+                        resolved_voice = rc.get("voice") or None
+                        resolved_accent = rc.get("accent") or None
+                        char_id = rc.get("id") or char_id
+            except Exception:
+                pass
+            sent = _dispatch_engine_proactive_prompt(
+                self.engine,
+                prompt_txt,
+                voice_name=resolved_voice,
+                voice_accent=resolved_accent,
+                topic_hint=topic_hint,
+                character_id=char_id,
+            )
             if not sent and self.engine is not None and getattr(self.engine, "is_running", False):
                 # TTS is currently speaking (e.g. Chit-Chat): defer this When/Then callout (25s TTL)
                 # so important triggers like KGBFOAM fire cleanly right after current speech finishes!
-                def _deliver_after_tts(eng_ref=self.engine, p_txt=prompt_txt, r_name=rule_name):
+                def _deliver_after_tts(
+                    eng_ref=self.engine,
+                    p_txt=prompt_txt,
+                    r_name=rule_name,
+                    v_name=resolved_voice,
+                    v_acc=resolved_accent,
+                    t_hint=topic_hint,
+                    c_id=char_id,
+                ):
                     deadline = time.time() + 25.0
                     while time.time() < deadline:
                         if not getattr(eng_ref, "is_running", False):
@@ -358,7 +407,14 @@ class GameTriggerEngine:
                                 and not getattr(eng_ref, "is_speaking", False)
                                 and not getattr(eng_ref, "_is_speaking", False)
                             ):
-                                _dispatch_engine_proactive_prompt(eng_ref, p_txt)
+                                _dispatch_engine_proactive_prompt(
+                                    eng_ref,
+                                    p_txt,
+                                    voice_name=v_name,
+                                    voice_accent=v_acc,
+                                    topic_hint=t_hint,
+                                    character_id=c_id,
+                                )
                                 logger.info("[TRIGGERS] Delivered deferred When/Then callout '%s' after TTS finished.", r_name)
                                 return
                         time.sleep(0.4)
@@ -1152,10 +1208,36 @@ class CompanionChitChatManager:
         }
         angle_part = angle_hints.get(banter_angle, "")
         addr = f" (you may address them as {callsign.split(';')[0].strip()})" if callsign else ""
+        game_title = str((prof or {}).get("display_name") or game_id or "this game").strip()
+        universe_name = str((prof or {}).get("universe_name") or (prof or {}).get("world_name") or "").strip()
+        game_scope_lbl = f"{game_title} ({universe_name})" if universe_name else game_title
+        roster_banter_part = ""
+        try:
+            gm = self.game_manager
+            if gm and hasattr(gm, "is_character_roster_enabled") and gm.is_character_roster_enabled(game_id):
+                enabled_crew = [m for m in gm.get_character_roster(game_id) if m.get("enabled", True)]
+                if enabled_crew:
+                    crew_summary = "; ".join(
+                        f"[{m.get('id')}] {m.get('name')} ({m.get('position')})"
+                        for m in enabled_crew
+                    )
+                    if hasattr(gm, "is_crew_banter_enabled") and gm.is_crew_banter_enabled(game_id):
+                        roster_banter_part = (
+                            f"\nCREW BANTER ACTIVE ({crew_summary}): "
+                            "Prefix each speaker's line with `[CHAR:<id>]`. When the topic naturally invites a quick cross-station reaction "
+                            "(e.g. Navigation callout -> First Officer quips; lore/ship tech -> Science/Engineering adds a follow-up; "
+                            "politics/security/threats -> Tactical weighs in), have a second crew member chime in with 1 short follow-up sentence on a new `[CHAR:<id2>]` line (max 2 speakers). "
+                            "When responding to each other, occasionally address or reference the other crew member by their configured Name."
+                        )
+                    else:
+                        roster_banter_part = f"\nCHARACTER ROSTER ({crew_summary}): Prefix your line with `[CHAR:<id>]` for the speaking crew member."
+        except Exception:
+            pass
         return (
-            f"[COMPANION CHIT-CHAT] Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
+            f"[COMPANION CHIT-CHAT] Game: {game_scope_lbl} (stay strictly in-universe). "
+            f"Make a spontaneous, natural 1-2 sentence in-character co-pilot remark{addr} "
             f"fitting the moment. Context: {context_note}.{screen_part}{emotive_part}{angle_part}"
-            f"{profanity_rule}{recent_avoid} Sound like a real human wingman/co-pilot, NOT an AI assistant."
+            f"{profanity_rule}{recent_avoid} Sound like a real human wingman/co-pilot, NOT an AI assistant.{roster_banter_part}"
         )
 
     def _enrich_event_context(
@@ -1466,9 +1548,29 @@ class CompanionChitChatManager:
             shield = ev_dict.get("ShieldHealth")
             hull = ev_dict.get("HullHealth")
 
+            is_own_crew = False
+            if pilot and not is_player:
+                try:
+                    from core.game_macro_runner import _extract_profile_npc_names
+                    prof_obj = self.game_manager.get_profile(game_id) if (self.game_manager and game_id) else {}
+                    known_npcs = _extract_profile_npc_names(prof_obj or {}, state_snapshot or {})
+                    pilot_low = pilot.lower()
+                    pilot_tokens = {t.strip(".,!?;:\"'()") for t in pilot_low.split() if len(t.strip(".,!?;:\"'()")) >= 3}
+                    for npc_tok in known_npcs:
+                        nl = str(npc_tok or "").strip().lower()
+                        if not nl:
+                            continue
+                        if nl == pilot_low or (len(nl) >= 4 and (nl in pilot_low or nl in pilot_tokens)):
+                            is_own_crew = True
+                            break
+                except Exception:
+                    pass
+
             facts = []
             if pilot:
                 facts.append(f"Pilot={'Human player ' + pilot if is_player else pilot}")
+            if is_own_crew:
+                facts.append("Relation=OUR HIRED NPC CREW / DEPLOYED FIGHTER PILOT (friendly wingman — NOT an enemy or stranger)")
             if ship:
                 facts.append(f"Ship={ship}")
             if rank:
@@ -1496,13 +1598,20 @@ class CompanionChitChatManager:
             if power:
                 facts.append(f"Power={power}")
 
-            scan_prompt = (
-                f"[IN-GAME TARGET SCAN] "
-                f"Sensors just completed a full scan on target: {', '.join(facts)}. "
-                f"Make a quick, natural 1-sentence in-character co-pilot observation about this contact "
-                f"(e.g., remarking on a funny/notable pilot name, Wanted status/bounty, flying shieldless or damaged, "
-                f"ship class, or spotting another human Commander). Keep it punchy and conversational — do not list every field robotically."
-            )
+            if is_own_crew:
+                scan_prompt = (
+                    f"[IN-GAME TARGET SCAN] "
+                    f"Sensors just scanned our OWN deployed hired NPC fighter pilot: {', '.join(facts)}. "
+                    f"Acknowledge briefly in 1 natural sentence as our friendly crewmate/SLF wingman (e.g., checking her shields/hull or giving her a quick nod—NEVER treat her as an unknown contact or enemy)."
+                )
+            else:
+                scan_prompt = (
+                    f"[IN-GAME TARGET SCAN] "
+                    f"Sensors just completed a full scan on target: {', '.join(facts)}. "
+                    f"Make a quick, natural 1-sentence in-character co-pilot observation about this contact "
+                    f"(e.g., remarking on a funny/notable pilot name, Wanted status/bounty, flying shieldless or damaged, "
+                    f"ship class, or spotting another human Commander). Keep it punchy and conversational — do not list every field robotically."
+                )
             return self._dispatch_or_defer_chat_prompt(game_id, scan_prompt, ttl_sec=15.0)
 
         if not self._can_chitchat_now(game_id, settings):

@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from collections import OrderedDict
 import datetime
 import difflib
 import io
@@ -286,17 +287,19 @@ def build_accent_directive(accent: Optional[str]) -> str:
     """Builds a formatted spoken voice accent and dialect directive."""
     if not accent or str(accent).strip().lower() in ("default", "none", "neutral", "", "default (native / standard)"):
         return ""
-    clean_key = str(accent).strip().lower()
+    accent_display = str(accent).strip()
+    clean_key = accent_display.lower()
     directive_body = ACCENT_DIRECTIVES.get(clean_key)
     if not directive_body:
         directive_body = (
             "SPOKEN VOICE ACCENT & DIALECT DIRECTIVE:\n"
-            f"- MANDATORY VOCAL OVERRIDE: Regardless of the default acoustic profile or native accent of the prebuilt voice persona, you MUST speak exclusively with a natural, distinct {accent} accent in all spoken responses.\n"
-            f"- Consistently articulate all words with authentic {accent} phonology, pronunciation, rhythm, and cadence.\n"
+            f"- MANDATORY VOCAL OVERRIDE: Speak consistently in an authentic {accent_display} accent without reverting to a generic American accent.\n"
+            f"- Consistently articulate all words with authentic {accent_display} phonology, pronunciation, rhythm, and cadence.\n"
             "- Ensure speech remains completely clear, engaging, and intelligible to the user."
         )
+    continuity_label = clean_key.title() if clean_key in ACCENT_DIRECTIVES else accent_display
     continuity_rule = (
-        f"\n- QUOTED DIALOGUE & MULTI-SENTENCE CONTINUITY: Maintain the authentic {clean_key.title()} accent across EVERY sentence from start to finish, "
+        f"\n- QUOTED DIALOGUE & MULTI-SENTENCE CONTINUITY: Maintain the authentic {continuity_label} accent across EVERY sentence from start to finish, "
         "including inside quotation marks, jokes, dialogue, and character lines—NEVER slip back to an American or default accent mid-response."
     )
     return f"{ACCENT_START_MARKER}\n{directive_body}{continuity_rule}\n{ACCENT_END_MARKER}"
@@ -306,13 +309,58 @@ def build_accent_reminder(accent: Optional[str]) -> str:
     """Builds a concise closing reminder anchor to preserve accent adherence after long tool definitions."""
     if not accent or str(accent).strip().lower() in ("default", "none", "neutral", "", "default (native / standard)"):
         return ""
-    clean_key = str(accent).strip().lower()
-    accent_name = clean_key.title()
+    accent_display = str(accent).strip()
+    clean_key = accent_display.lower()
+    accent_name = clean_key.title() if clean_key in ACCENT_DIRECTIVES else accent_display
     return (
         f"{ACCENT_REMINDER_START_MARKER}\n"
         f"CRITICAL SPOKEN VOICE REMINDER: Deliver EVERY sentence—including quoted dialogue, jokes, and multi-sentence stories—in your authentic {accent_name} accent with its distinctive pronunciation, phonology, and cadence. Do NOT drop the accent on later sentences or inside quotes.\n"
         f"{ACCENT_REMINDER_END_MARKER}"
     )
+
+
+_ROSTER_TAG_RE = re.compile(r"^\s*\[(?:CHAR|ROLE):\s*([a-zA-Z0-9_\-\s]+?)\]\s*", re.IGNORECASE)
+_ROSTER_MULTI_TAG_RE = re.compile(r"\[(?:CHAR|ROLE):\s*([a-zA-Z0-9_\-\s]+?)\]\s*", re.IGNORECASE)
+
+
+def parse_character_roster_tag(text: Optional[str]) -> Tuple[Optional[str], str]:
+    """Extracts and strips a leading `[CHAR:<id>]` or `[ROLE:<id>]` tag from an assistant response."""
+    raw = str(text or "")
+    if not raw:
+        return None, ""
+    m = _ROSTER_TAG_RE.match(raw)
+    if not m:
+        return None, raw.strip()
+    parsed_id = m.group(1).strip()
+    stripped = raw[m.end():].strip()
+    return (parsed_id or None), stripped
+
+
+def parse_character_roster_segments(text: Optional[str]) -> List[Tuple[Optional[str], str]]:
+    """
+    Splits a single- or multi-speaker response into ordered `(char_id, clean_text)` segments.
+    Supports multi-line or inline `[CHAR:<id>]` / `[ROLE:<id>]` Crew Banter exchanges.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    matches = list(_ROSTER_MULTI_TAG_RE.finditer(raw))
+    if not matches:
+        return [(None, raw)]
+
+    segments: List[Tuple[Optional[str], str]] = []
+    leading = raw[:matches[0].start()].strip()
+    if leading:
+        segments.append((None, leading))
+
+    for idx, m in enumerate(matches):
+        char_id = m.group(1).strip() or None
+        seg_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw)
+        seg_text = raw[m.end():seg_end].strip()
+        if seg_text:
+            segments.append((char_id, seg_text))
+
+    return segments or [(None, raw)]
 
 
 def strip_accent_directive(instruction: str) -> str:
@@ -904,11 +952,15 @@ class AetherEngine:
         register_spell_tools(self.dispatcher, self.ttrpg_service)
         self._ttrpg_session_active = False
 
-        # Persistent Modular Live STT / TTS Session State
+        # Persistent Modular Live STT / TTS Session State (Bounded LRU Cache for Multi-Voice Roster)
+        self._tts_live_cache: OrderedDict = OrderedDict()
+        self._tts_live_cache_max = 4
         self._tts_live_ctx = None
         self._tts_live_session = None
         self._tts_live_key = None
         self._tts_live_lock = None
+        self._preview_tts_task = None
+        self._preview_stop_event = None
         self._live_stt_client = None
         self._current_assistant_speech_text = ""
 
@@ -1584,7 +1636,7 @@ class AetherEngine:
                 pass
 
         # Also close any pre-warmed fallback TTS Live WebSocket so zero sockets stay open during Standby
-        if getattr(self, "_tts_live_session", None) is not None or getattr(self, "_tts_live_ctx", None) is not None:
+        if getattr(self, "_tts_live_cache", None) or getattr(self, "_tts_live_session", None) is not None or getattr(self, "_tts_live_ctx", None) is not None:
             try:
                 await asyncio.wait_for(self._close_tts_live_session(), timeout=1.5)
                 logger.info("[LIVE ON-DEMAND] Closed pre-warmed TTS Live WebSocket for Standby.")
@@ -1718,6 +1770,8 @@ class AetherEngine:
     def _should_use_local_game_stt(self, require_ptt: bool = False) -> bool:
         """
         Returns True ONLY when Game Mode is active (never Chat Windows, Projects, or TTRPG),
+        the active game's per-game `local_stt_enabled` toggle is ON (default True),
+        configured `preferred_language` is English (Parakeet TDT is English-only),
         local sherpa-onnx CPU STT is available, and (if require_ptt=True) audio mode is PTT.
         """
         if self.is_ttrpg_session_active():
@@ -1728,9 +1782,21 @@ class AetherEngine:
         )
         if not gm_active:
             return False
+        # Check per-game Local STT toggle BEFORE touching sherpa-onnx (~650MB RAM avoid)
+        mgr = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
+        if mgr is not None and hasattr(mgr, "get_local_stt_enabled"):
+            try:
+                if not mgr.get_local_stt_enabled():
+                    return False
+            except Exception:
+                pass
+        cfg = self.config_getter() if callable(self.config_getter) else {}
+        aud_cfg = (cfg.get("audio", {}) if isinstance(cfg, dict) else {}) or {}
+        pref_lang = str(aud_cfg.get("preferred_language") or "en-US").strip().lower()
+        if pref_lang and not pref_lang.startswith("en"):
+            return False
         if require_ptt:
-            cfg = self.config_getter() if callable(self.config_getter) else {}
-            aud_mode = str((cfg.get("audio", {}) if isinstance(cfg, dict) else {}).get("mode") or getattr(self.audio, "mode", "") or "").lower()
+            aud_mode = str(aud_cfg.get("mode") or getattr(self.audio, "mode", "") or "").lower()
             if aud_mode != "ptt":
                 return False
         try:
@@ -3096,7 +3162,40 @@ class AetherEngine:
         except Exception as e:
             logger.warning(f"[ENGINE] Failed to queue whisper: {e}")
 
-    async def inject_tactical_alert(self, prompt: str) -> None:
+    def _get_active_roster_game_id(self) -> Optional[str]:
+        """Returns the active game_id if Game Mode is active and a game profile is selected."""
+        is_game = bool(
+            (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
+            or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
+        )
+        if not is_game:
+            return None
+        gm = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
+        if gm and isinstance(getattr(gm, "data", None), dict):
+            return gm.data.get("active_profile") or None
+        return None
+
+    def _resolve_active_game_primary_voice(self) -> Tuple[Optional[str], Optional[str]]:
+        """Returns (voice, accent) for the active game's primary Character Roster member if enabled, else (None, None)."""
+        gid = self._get_active_roster_game_id()
+        if not gid:
+            return None, None
+        gm = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
+        if not gm or not hasattr(gm, "is_character_roster_enabled") or not gm.is_character_roster_enabled(gid):
+            return None, None
+        primary = gm.resolve_roster_character(gid)
+        if not primary:
+            return None, None
+        return (primary.get("voice") or None), (primary.get("accent") or None)
+
+    async def inject_tactical_alert(
+        self,
+        prompt: str,
+        voice_name: Optional[str] = None,
+        voice_accent: Optional[str] = None,
+        topic_hint: Optional[str] = None,
+        character_id: Optional[str] = None,
+    ) -> None:
         """
         Delivers a concise co-pilot telemetry alert / Chit-Chat remark via a lightweight
         stateless Flash call (`thinking_budget=0`) + local TTS instead of injecting into
@@ -3138,13 +3237,48 @@ class AetherEngine:
             callout_text = callout_text[len("Co-pilot alert:"):].strip()
 
         cli = getattr(self, "client", None) or getattr(self, "genai_client", None)
+        gid = self._get_active_roster_game_id()
+        gm = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
+        roster_enabled = bool(gid and gm and hasattr(gm, "is_character_roster_enabled") and gm.is_character_roster_enabled(gid))
+        banter_enabled = bool(roster_enabled and hasattr(gm, "is_crew_banter_enabled") and gm.is_crew_banter_enabled(gid))
+
+        llm_prompt = clean_prompt
+        if needs_llm and gid and gm and "Game:" not in clean_prompt:
+            try:
+                g_prof = gm.get_profile(gid) or {}
+                g_title = str(g_prof.get("display_name") or gid).strip()
+                g_univ = str(g_prof.get("universe_name") or g_prof.get("world_name") or "").strip()
+                scope_str = f"{g_title} ({g_univ})" if g_univ else g_title
+                llm_prompt = f"Game: {scope_str} — stay strictly in-universe.\n{llm_prompt}"
+            except Exception:
+                pass
+        if needs_llm and roster_enabled and "[CHAR:" not in clean_prompt and "CHARACTER ROSTER" not in clean_prompt:
+            try:
+                enabled_crew = [m for m in gm.get_character_roster(gid) if m.get("enabled", True)]
+                if enabled_crew:
+                    crew_summary = "; ".join(
+                        f"[{m.get('id')}] {m.get('name')} ({m.get('position')})"
+                        for m in enabled_crew
+                    )
+                    if banter_enabled:
+                        llm_prompt += (
+                            f"\n\nCREW BANTER ACTIVE ({crew_summary}): "
+                            "Prefix each speaker's line with `[CHAR:<id>]`. If the alert or topic invites a quick reaction from another station "
+                            "(e.g. Navigation -> First Officer; lore/tech -> Science/Engineering; politics/threats -> Tactical), add 1 short follow-up line on a new `[CHAR:<id2>]` line. "
+                            "When reacting to each other, occasionally address or reference the other crew member by their configured Name."
+                        )
+                    else:
+                        llm_prompt += f"\n\nCHARACTER ROSTER ({crew_summary}): Prefix your response with `[CHAR:<id>]` for the speaking crew member."
+            except Exception:
+                pass
+
         if needs_llm and cli is not None:
             try:
                 from core.api_telemetry import api_feature_context
                 fast_model = self._get_tier1_fast_model(prefer_fast=True)
                 cfg_kwargs: Dict[str, Any] = {
                     "temperature": 0.7,
-                    "max_output_tokens": 250,
+                    "max_output_tokens": 300 if banter_enabled else 250,
                 }
                 if hasattr(types, "ThinkingConfig"):
                     try:
@@ -3156,7 +3290,7 @@ class AetherEngine:
                     with api_feature_context("game_ptt_copilot", "proactive_callout"):
                         return cli.models.generate_content(
                             model=fast_model,
-                            contents=clean_prompt,
+                            contents=llm_prompt,
                             config=types.GenerateContentConfig(**cfg_kwargs),
                         )
 
@@ -3176,19 +3310,51 @@ class AetherEngine:
 
         if callout_text:
             try:
-                self._last_proactive_callout = (time.time(), str(callout_text).strip())
-                self.post_proactive_event(alert_text=callout_text, source="Co-Pilot")
-                # Feed the spoken line back into Chit-Chat anti-repetition history immediately
+                segments = parse_character_roster_segments(callout_text)
+                if not banter_enabled and len(segments) > 1:
+                    # Keep single speaker when Crew Banter is off
+                    first_id = segments[0][0]
+                    combined_txt = " ".join(seg_t for _, seg_t in segments if seg_t).strip()
+                    segments = [(first_id, combined_txt)]
+
+                combined_clean = "\n".join(seg_t for _, seg_t in segments if seg_t).strip()
+                self._last_proactive_callout = (time.time(), combined_clean or str(callout_text).strip())
+                # Feed spoken lines into Chit-Chat anti-repetition history immediately
                 try:
                     ge = getattr(self, "game_engine", None)
                     cc_mgr = getattr(ge, "chitchat_manager", None) if ge else None
-                    gm = getattr(ge, "manager", None) if ge else None
-                    active_gid = gm.data.get("active_profile", "") if (gm and isinstance(getattr(gm, "data", None), dict)) else ""
-                    if cc_mgr is not None and active_gid and hasattr(cc_mgr, "record_spoken_chitchat"):
-                        cc_mgr.record_spoken_chitchat(active_gid, callout_text)
+                    if cc_mgr is not None and gid and hasattr(cc_mgr, "record_spoken_chitchat") and combined_clean:
+                        cc_mgr.record_spoken_chitchat(gid, combined_clean)
                 except Exception:
                     pass
-                await self._speak_feedback(callout_text)
+
+                for idx, (seg_char_id, seg_text) in enumerate(segments):
+                    if not seg_text or not getattr(self, "is_running", False):
+                        continue
+                    resolved_voice = voice_name if idx == 0 else None
+                    resolved_accent = voice_accent if idx == 0 else None
+                    speaker_source = "Co-Pilot"
+
+                    if roster_enabled:
+                        roster_char = gm.resolve_roster_character(
+                            gid,
+                            char_id=seg_char_id or (character_id if idx == 0 else None),
+                            topic_hint=topic_hint or f"{clean_prompt} {seg_text}",
+                        )
+                        if roster_char:
+                            if not resolved_voice:
+                                resolved_voice = roster_char.get("voice") or None
+                            if not resolved_accent:
+                                resolved_accent = roster_char.get("accent") or None
+                            s_name = str(roster_char.get("name") or "").strip()
+                            s_pos = str(roster_char.get("position") or "").strip()
+                            if s_name and s_pos and s_name.lower() != s_pos.lower():
+                                speaker_source = f"{s_name} — {s_pos}"
+                            elif s_name or s_pos:
+                                speaker_source = s_name or s_pos
+
+                    self.post_proactive_event(alert_text=seg_text, source=speaker_source)
+                    await self._speak_feedback(seg_text, voice_name=resolved_voice, voice_accent=resolved_accent)
             except Exception as fb_err:
                 logger.warning(f"[TELEMETRY] Tactical speech error: {fb_err}")
 
@@ -5052,10 +5218,17 @@ class AetherEngine:
         )
         from core.stt_service import resolve_stt_model_endpoint, ModularLiveSTTClient
         stt_model = resolve_stt_model_endpoint(raw_stt, fallback="gemini-3.5-transcribe")
-        use_live_ws_stt = str(raw_stt).strip().lower() in (
-            "gemini_live_audio",
-            "gemini_live",
-            "gemini-3.5-transcribe-live",
+        raw_stt_low = str(raw_stt).strip().lower()
+        use_live_ws_stt = (
+            not self._should_use_local_game_stt()
+            and (
+                raw_stt_low in (
+                    "gemini_live_audio",
+                    "gemini_live",
+                    "gemini-3.5-transcribe-live",
+                )
+                or self.is_game_economy_mode_active()
+            )
         )
         tts_model = api_cfg.get("tts_model_id", "gemini-live-native")
         voice_speed = float(api_cfg.get("voice_speed", 1.0))
@@ -5451,7 +5624,7 @@ class AetherEngine:
 
                         if not local_stt_used:
                             if live_stt is not None and not is_wake_idle:
-                                ws_text = await live_stt.finish_turn(timeout=2.5)
+                                ws_text = await live_stt.finish_turn(timeout=1.8)
                             if ws_text:
                                 user_prompt = ws_text.strip()
                                 stt_ms = (time.perf_counter() - t_stt_0) * 1000
@@ -5476,6 +5649,8 @@ class AetherEngine:
                                         elif getattr(part, "text", None):
                                             user_prompt += part.text
                             user_prompt = user_prompt.strip()
+                            if user_prompt:
+                                user_prompt = self._apply_active_game_stt_corrections(user_prompt)
                         logger.info(f"[STT RESULT] Raw transcribed text: '{user_prompt}'")
 
                         # Language / Script validation filter
@@ -5840,21 +6015,25 @@ class AetherEngine:
                     self.is_speaking = True
                     try:
                         while self.is_running and not self._kill_playback_flag and not stop_playback_event.is_set():
-                            seg = await tts_sentence_queue.get()
-                            if seg is None:
+                            seg_item = await tts_sentence_queue.get()
+                            if seg_item is None:
                                 break
-                            if not seg.strip():
+                            if isinstance(seg_item, tuple):
+                                seg, seg_voice, seg_accent = seg_item
+                            else:
+                                seg, seg_voice, seg_accent = seg_item, voice_name, voice_accent
+                            if not str(seg).strip():
                                 continue
-                            if "[SILENT_OK]" in seg.upper() or seg.strip().upper() == "SILENT_OK":
+                            if "[SILENT_OK]" in str(seg).upper() or str(seg).strip().upper() == "SILENT_OK":
                                 continue
                             await self._stream_synthesize_speech(
                                 text=seg,
                                 tts_engine=tts_model,
-                                voice_name=voice_name,
+                                voice_name=seg_voice or voice_name,
                                 client=client,
                                 on_pcm_chunk=_on_pcm_chunk,
                                 stop_event=stop_playback_event,
-                                voice_accent=voice_accent,
+                                voice_accent=seg_accent or voice_accent,
                                 voice_speed=voice_speed,
                             )
                         if self.audio and not self._kill_playback_flag and not stop_playback_event.is_set():
@@ -5900,6 +6079,15 @@ class AetherEngine:
                 t_llm_0 = time.perf_counter()
                 turn_config = self._execute_turn_modular(user_prompt, temperature=temperature)
                 turn_payload = user_prompt
+                try:
+                    roster_gid = self._get_active_roster_game_id()
+                    gm_ref = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
+                    if roster_gid and gm_ref and hasattr(gm_ref, "detect_addressed_roster_character"):
+                        addressed_char = gm_ref.detect_addressed_roster_character(roster_gid, user_prompt)
+                        if addressed_char and addressed_char.get("id"):
+                            turn_payload = f"[ADDRESSED_CHARACTER: {addressed_char['id']}]\n{user_prompt}"
+                except Exception:
+                    pass
                 # Economy Mode Static-Prefix Preservation: attach fresh live telemetry + recent Chit-Chat remarks
                 # to the END of the user turn so `system_instruction` stays 100% byte-identical (90% cache hit)
                 # AND Aether remembers what it said in proactive Chit-Chat (both the full latest remark & recent log)!
@@ -5937,7 +6125,7 @@ class AetherEngine:
                     except Exception:
                         pass
                 if extra_blocks:
-                    turn_payload = f"{user_prompt}\n\n" + "\n\n".join(extra_blocks)
+                    turn_payload = f"{turn_payload}\n\n" + "\n\n".join(extra_blocks)
                 try:
                     response, ft_ms = await self._stream_chat_message_resilient(
                         chat,
@@ -6282,20 +6470,85 @@ class AetherEngine:
                         self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
                         continue
 
-                    self.notify("chat_event", {
-                        "type": "assistant",
-                        "agent_name": agent_name,
-                        "content": assistant_text,
-                        "workspace_type": getattr(self, "active_workspace_type", "general"),
-                        "context_id": getattr(self, "active_workspace_context_id", "default"),
-                    })
+                    roster_gid = self._get_active_roster_game_id()
+                    gm_ref = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
+                    roster_on = bool(
+                        roster_gid
+                        and gm_ref
+                        and hasattr(gm_ref, "is_character_roster_enabled")
+                        and gm_ref.is_character_roster_enabled(roster_gid)
+                    )
+                    banter_on = bool(
+                        roster_on
+                        and hasattr(gm_ref, "is_crew_banter_enabled")
+                        and gm_ref.is_crew_banter_enabled(roster_gid)
+                    )
+
+                    segments = parse_character_roster_segments(assistant_text)
+                    if not banter_on and len(segments) > 1:
+                        first_id = segments[0][0]
+                        combined_seg = " ".join(s_txt for _, s_txt in segments if s_txt).strip()
+                        segments = [(first_id, combined_seg)]
+                    if not segments:
+                        segments = [(None, assistant_text)]
+
+                    combined_spoken_parts: List[str] = []
+                    queued_speech_items: List[Tuple[str, str, str]] = []
+
+                    for seg_idx, (seg_char_id, seg_text) in enumerate(segments):
+                        if not seg_text:
+                            continue
+                        turn_voice_name = voice_name
+                        turn_voice_accent = voice_accent
+                        speaker_name = None
+                        speaker_position = None
+                        event_agent_name = agent_name
+
+                        if roster_on:
+                            try:
+                                roster_char = gm_ref.resolve_roster_character(
+                                    roster_gid,
+                                    char_id=seg_char_id,
+                                    user_text=user_prompt if seg_idx == 0 else None,
+                                    topic_hint=seg_text,
+                                )
+                                if roster_char:
+                                    turn_voice_name = roster_char.get("voice") or voice_name
+                                    turn_voice_accent = roster_char.get("accent") or voice_accent
+                                    speaker_name = roster_char.get("name") or ""
+                                    speaker_position = roster_char.get("position") or ""
+                                    if speaker_name and speaker_position and speaker_name.lower() != speaker_position.lower():
+                                        event_agent_name = f"{speaker_name} — {speaker_position}"
+                                    elif speaker_name or speaker_position:
+                                        event_agent_name = speaker_name or speaker_position
+                            except Exception:
+                                pass
+
+                        chat_evt_payload = {
+                            "type": "assistant",
+                            "agent_name": event_agent_name,
+                            "content": seg_text,
+                            "workspace_type": getattr(self, "active_workspace_type", "general"),
+                            "context_id": getattr(self, "active_workspace_context_id", "default"),
+                        }
+                        if speaker_name:
+                            chat_evt_payload["speaker_name"] = speaker_name
+                        if speaker_position:
+                            chat_evt_payload["speaker_position"] = speaker_position
+                        self.notify("chat_event", chat_evt_payload)
+                        combined_spoken_parts.append(seg_text)
+                        queued_speech_items.append((seg_text, turn_voice_name, turn_voice_accent))
+
+                    combined_spoken = "\n".join(combined_spoken_parts).strip() or assistant_text
+                    assistant_text = combined_spoken
 
                     # 5. Synthesize & Stream Cohesive Speech on Pre-Warmed Clean TTS Session
-                    self._last_spoken_response_text = assistant_text
-                    self._current_assistant_speech_text = assistant_text
-                    self.notify("agent_speech_chunk", {"chunk": assistant_text})
+                    self._last_spoken_response_text = combined_spoken
+                    self._current_assistant_speech_text = combined_spoken
+                    self.notify("agent_speech_chunk", {"chunk": combined_spoken})
                     await _ensure_stream_playback_started()
-                    await tts_sentence_queue.put(assistant_text)
+                    for sp_txt, sp_voice, sp_accent in queued_speech_items:
+                        await tts_sentence_queue.put((sp_txt, sp_voice, sp_accent))
                     await tts_sentence_queue.put(None)
 
                     # Concurrent Interruption Supervisor
@@ -6933,6 +7186,9 @@ class AetherEngine:
         cfg = self.config_getter() if self.config_getter else {}
         api_cfg = cfg.get("api", {}) if isinstance(cfg, dict) else {}
         accent = api_cfg.get("voice_accent") or cfg.get("voice_accent") or "default"
+        _, roster_primary_accent = self._resolve_active_game_primary_voice()
+        if roster_primary_accent:
+            accent = roster_primary_accent
         preferred_language = resolve_preferred_language_code(cfg)
 
         base_inst = apply_language_directive(base_inst, preferred_language)
@@ -7391,6 +7647,16 @@ class AetherEngine:
         return tts_key, live_model, config
 
     async def _close_tts_live_session_unlocked(self) -> None:
+        cache = getattr(self, "_tts_live_cache", None)
+        if isinstance(cache, OrderedDict):
+            items = list(cache.values())
+            cache.clear()
+            for ctx, _sess in items:
+                if ctx is not None:
+                    try:
+                        await ctx.__aexit__(None, None, None)
+                    except Exception:
+                        pass
         ctx = getattr(self, "_tts_live_ctx", None)
         self._tts_live_ctx = None
         self._tts_live_session = None
@@ -7415,7 +7681,7 @@ class AetherEngine:
         voice_name: str,
         voice_accent: str = "default",
     ) -> None:
-        """Opens and caches the Gemini Live TTS WebSocket in the background so Turn 1 speaks cleanly without handshake wait."""
+        """Opens and caches the Gemini Live TTS WebSocket in a bounded LRU cache so multi-voice turns connect with zero handshake wait."""
         try:
             cfg = self.config_getter() if callable(self.config_getter) else {}
             api_cfg = cfg.get("api", {}) if isinstance(cfg, dict) else {}
@@ -7426,16 +7692,28 @@ class AetherEngine:
             tts_key, live_model, live_cfg = self._build_gemini_live_tts_config(voice_name, voice_accent, tts_pace)
             if getattr(self, "_tts_live_lock", None) is None:
                 self._tts_live_lock = asyncio.Lock()
+            if not isinstance(getattr(self, "_tts_live_cache", None), OrderedDict):
+                self._tts_live_cache = OrderedDict()
+            max_size = max(1, int(getattr(self, "_tts_live_cache_max", 4) or 4))
+
+            evicted_ctxs: List[Any] = []
             async with self._tts_live_lock:
-                if getattr(self, "_tts_live_session", None) is not None and getattr(self, "_tts_live_key", None) == tts_key:
+                if tts_key in self._tts_live_cache:
+                    self._tts_live_cache.move_to_end(tts_key)
                     return
-                await self._close_tts_live_session_unlocked()
                 ctx = client.aio.live.connect(model=live_model, config=live_cfg)
                 session = await ctx.__aenter__()
-                self._tts_live_ctx = ctx
-                self._tts_live_session = session
-                self._tts_live_key = tts_key
-                logger.info(f"[TTS LIVE] Pre-warmed persistent WebSocket ({live_model}, Voice: {voice_name})")
+                self._tts_live_cache[tts_key] = (ctx, session)
+                while len(self._tts_live_cache) > max_size:
+                    _old_k, (old_ctx, _old_sess) = self._tts_live_cache.popitem(last=False)
+                    if old_ctx is not None:
+                        evicted_ctxs.append(old_ctx)
+                logger.info(f"[TTS LIVE] Pre-warmed LRU WebSocket ({live_model}, Voice: {voice_name}, cached={len(self._tts_live_cache)})")
+            for e_ctx in evicted_ctxs:
+                try:
+                    await e_ctx.__aexit__(None, None, None)
+                except Exception:
+                    pass
         except Exception as err:
             logger.debug(f"[TTS LIVE] Pre-warm skipped: {err}")
 
@@ -7616,7 +7894,8 @@ class AetherEngine:
         on_pcm_chunk: Callable[[bytes], None],
         stop_event: Optional[asyncio.Event] = None,
         voice_accent: str = "default",
-        voice_speed: Optional[float] = None
+        voice_speed: Optional[float] = None,
+        allow_when_stopped: bool = False,
     ):
         """
         Streams synthesized speech directly to the audio playback buffer in real time.
@@ -7633,6 +7912,7 @@ class AetherEngine:
                 stop_event=stop_event,
                 voice_accent=voice_accent,
                 voice_speed=voice_speed,
+                allow_when_stopped=allow_when_stopped,
             )
 
     async def _stream_synthesize_speech_unlocked(
@@ -7644,7 +7924,8 @@ class AetherEngine:
         on_pcm_chunk: Callable[[bytes], None],
         stop_event: Optional[asyncio.Event] = None,
         voice_accent: str = "default",
-        voice_speed: Optional[float] = None
+        voice_speed: Optional[float] = None,
+        allow_when_stopped: bool = False,
     ):
         """
         Inner implementation of `_stream_synthesize_speech` (caller holds `_tts_playback_lock`).
@@ -7655,7 +7936,8 @@ class AetherEngine:
         - "local-tts" / "kokoro": Local OpenAI-compatible TTS server (e.g. Kokoro-FastAPI)
         - "gemini-3.1-flash-tts-preview" / "gemini-2.5-flash-preview-tts": Cloud TTS REST fallback
         """
-        if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+        active_ok = bool(allow_when_stopped or self.is_running)
+        if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
             return
 
         if not text or not str(text).strip():
@@ -7716,17 +7998,12 @@ class AetherEngine:
                 ctx = None
                 session = None
                 used_prewarmed = False
+                if not isinstance(getattr(self, "_tts_live_cache", None), OrderedDict):
+                    self._tts_live_cache = OrderedDict()
                 async with self._tts_live_lock:
-                    if getattr(self, "_tts_live_session", None) is not None and getattr(self, "_tts_live_key", None) == tts_key:
-                        # Consume the unused pre-warmed session so Turn N starts at 0ms setup with zero prior turn audio history
-                        session = self._tts_live_session
-                        ctx = self._tts_live_ctx
-                        self._tts_live_session = None
-                        self._tts_live_ctx = None
-                        self._tts_live_key = None
+                    if tts_key in self._tts_live_cache:
+                        ctx, session = self._tts_live_cache.pop(tts_key)
                         used_prewarmed = True
-                    else:
-                        await self._close_tts_live_session_unlocked()
 
                 def _split_tts_chunks(full_txt: str, max_chars: int = 240) -> List[str]:
                     s = (full_txt or "").strip()
@@ -7752,7 +8029,7 @@ class AetherEngine:
                     extra_ctxs: List[Any] = []
                     try:
                         for chunk_idx, chunk_txt in enumerate(tts_chunks):
-                            if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                            if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                                 break
                             if not self._text_queue.empty():
                                 self.kill_audio()
@@ -7788,7 +8065,7 @@ class AetherEngine:
                                             f"[GEMINI LIVE TTS] Chunk {chunk_idx + 1}/{len(tts_chunks)} produced no audio after {wait_s}s; retrying/advancing."
                                         )
                                     break
-                                if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                                if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                                     break
                                 if not self._text_queue.empty():
                                     self.kill_audio()
@@ -7824,13 +8101,13 @@ class AetherEngine:
                         session = await ctx.__aenter__()
                     try:
                         got_audio = await _run_live_tts_turn(ctx, session)
-                        if not got_audio and self.is_running and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+                        if not got_audio and active_ok and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                             logger.warning("[GEMINI LIVE TTS] Session returned no audio; retrying once on fresh WebSocket...")
                             fresh_ctx = client.aio.live.connect(model=live_model, config=config)
                             fresh_session = await fresh_ctx.__aenter__()
                             await _run_live_tts_turn(fresh_ctx, fresh_session)
                     except Exception as prewarm_err:
-                        if used_prewarmed and self.is_running and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+                        if used_prewarmed and active_ok and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                             logger.debug(f"[GEMINI LIVE TTS] Pre-warmed session expired ({prewarm_err}); reconnecting fresh...")
                             fresh_ctx = client.aio.live.connect(model=live_model, config=config)
                             fresh_session = await fresh_ctx.__aenter__()
@@ -7861,7 +8138,7 @@ class AetherEngine:
                         sentences = [text.strip()]
 
                     for sent in sentences:
-                        if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                        if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                             break
                         if not self._text_queue.empty():
                             self.kill_audio()
@@ -7871,7 +8148,7 @@ class AetherEngine:
                         comm = edge_tts.Communicate(sent, edge_voice, rate=edge_rate)
                         mp3_buffers = []
                         async for chunk in comm.stream():
-                            if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                            if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                                 break
                             if not self._text_queue.empty():
                                 self.kill_audio()
@@ -7898,7 +8175,7 @@ class AetherEngine:
 
         # 3. Windows Local SAPI5 (Sentence-Streaming < 50ms, Rate-Optimized, Safe COM Release)
         if "windows" in tts_lower or "sapi" in tts_lower:
-            if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+            if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                 return
             try:
                 import pythoncom
@@ -7910,7 +8187,7 @@ class AetherEngine:
                     sent_parts = [text]
 
                 for sent in sent_parts:
-                    if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+                    if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                         break
                     if not self._text_queue.empty():
                         self.kill_audio()
@@ -8029,7 +8306,7 @@ class AetherEngine:
 
         # 4. Local TTS Server (Kokoro / OpenAI / FastTTS - http://localhost:8880)
         if "local" in tts_lower or "kokoro" in tts_lower:
-            if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+            if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                 return
             try:
                 import httpx
@@ -8080,7 +8357,7 @@ class AetherEngine:
                 logger.warning(f"[LOCAL TTS ERROR] {local_err}, falling back...")
 
         # 5. Dedicated Cloud Gemini TTS (gemini-3.8-flash-tts / gemini-3.8-flash-lite-tts)
-        if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
+        if not active_ok or self._kill_playback_flag or (stop_event and stop_event.is_set()):
             return
         model = tts_engine if ("gemini" in tts_lower and ("tts" in tts_lower or "preview" in tts_lower)) else "gemini-3.8-flash-tts"
         try:
@@ -8185,9 +8462,10 @@ class AetherEngine:
         tts_model: Optional[str] = None,
         client: Optional[Any] = None,
         voice_accent: Optional[str] = None,
-        voice_speed: Optional[float] = None
+        voice_speed: Optional[float] = None,
+        stop_event: Optional[asyncio.Event] = None,
     ):
-        """Speaks a short feedback utterance (e.g. for fast-path voice interception or replay capture)."""
+        """Speaks a short feedback utterance (e.g. for fast-path voice interception, alerts, or voice preview)."""
         if not text:
             return
         self._kill_playback_flag = False
@@ -8197,14 +8475,21 @@ class AetherEngine:
             cfg = self.config_getter() if callable(self.config_getter) else {}
             cfg = cfg or {}
             api_cfg = cfg.get("api", {})
-            tts_m = tts_model or api_cfg.get("tts_model_endpoint") or api_cfg.get("tts_endpoint") or "windows-sapi5"
-            v_name = voice_name or cfg.get("tts_voice") or "Achernar"
-            v_accent = voice_accent or cfg.get("voice_accent", "default")
-            v_speed = voice_speed if voice_speed is not None else cfg.get("tts_speed", 1.0)
+            tts_m = (
+                tts_model
+                or api_cfg.get("tts_model_id")
+                or api_cfg.get("tts_model_endpoint")
+                or api_cfg.get("tts_endpoint")
+                or cfg.get("tts_endpoint")
+                or "windows-sapi5"
+            )
+            v_name = voice_name or api_cfg.get("voice_name") or cfg.get("tts_voice") or "Achernar"
+            v_accent = voice_accent or api_cfg.get("voice_accent") or cfg.get("voice_accent", "default")
+            v_speed = voice_speed if voice_speed is not None else api_cfg.get("voice_speed", cfg.get("tts_speed", 1.0))
             cli = client or getattr(self, "client", None) or getattr(self, "genai_client", None)
 
             def _on_chunk(c: bytes):
-                if self._kill_playback_flag:
+                if self._kill_playback_flag or (stop_event and stop_event.is_set()):
                     return
                 if c and self.audio and self.is_running:
                     self.audio.write_output_chunk(c)
@@ -8215,12 +8500,13 @@ class AetherEngine:
                 voice_name=v_name,
                 client=cli,
                 on_pcm_chunk=_on_chunk,
+                stop_event=stop_event,
                 voice_accent=v_accent,
                 voice_speed=v_speed
             )
-            if self.audio and not self._kill_playback_flag:
+            if self.audio and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                 self.audio.flush_output()
-                while not self.audio.is_output_empty() and self.is_running and not self._kill_playback_flag:
+                while not self.audio.is_output_empty() and self.is_running and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                     await asyncio.sleep(0.04)
         except Exception as e:
             logger.debug(f"[SPEAK_FEEDBACK] Feedback TTS error: {e}")
@@ -8235,6 +8521,112 @@ class AetherEngine:
                         self.notify("status", {"state": "listening", "message": f"{agent_name_fb} is listening..."})
                 except Exception:
                     pass
+
+    def cancel_tts_preview(self) -> None:
+        """Interrupts any in-progress TTS voice preview so rapid clicks never overlap."""
+        prev_ev = getattr(self, "_preview_stop_event", None)
+        if prev_ev is not None:
+            try:
+                prev_ev.set()
+            except Exception:
+                pass
+        prev_task = getattr(self, "_preview_tts_task", None)
+        if prev_task is not None and not prev_task.done():
+            try:
+                prev_task.cancel()
+            except Exception:
+                pass
+        if getattr(self, "is_running", False) and getattr(self, "audio", None):
+            try:
+                self._kill_playback_flag = True
+                self.audio.clear_output_buffer()
+            except Exception:
+                pass
+
+    async def preview_tts_voice(
+        self,
+        voice_name: str,
+        accent: str = "default",
+        sample_text: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Speaks a short TTS voice & accent preview, interrupting any prior preview cleanly."""
+        self.cancel_tts_preview()
+        stop_ev = asyncio.Event()
+        self._preview_stop_event = stop_ev
+        try:
+            self._preview_tts_task = asyncio.current_task()
+        except Exception:
+            self._preview_tts_task = None
+
+        text = (sample_text or "").strip() or "Voice check complete. Standing by and ready when you are."
+        chosen_voice = str(voice_name or "Achernar").strip() or "Achernar"
+        chosen_accent = str(accent or "default").strip() or "default"
+
+        cfg = self.config_getter() if callable(self.config_getter) else {}
+        cfg = cfg or {}
+        api_cfg = cfg.get("api", {}) if isinstance(cfg, dict) else {}
+        tts_m = (
+            api_cfg.get("tts_model_id")
+            or api_cfg.get("tts_model_endpoint")
+            or api_cfg.get("tts_endpoint")
+            or cfg.get("tts_endpoint")
+            or "gemini-live-native"
+        )
+        v_speed = float(api_cfg.get("voice_speed", cfg.get("tts_speed", 1.0)) or 1.0)
+        cli = getattr(self, "client", None) or getattr(self, "genai_client", None)
+        if cli is None:
+            enc_key = api_cfg.get("api_key", "") or cfg.get("api_key", "")
+            api_key = unprotect_secret(enc_key) if enc_key else os.environ.get("GEMINI_API_KEY", "")
+            if api_key:
+                cli = genai.Client(api_key=api_key)
+
+        if self.is_running and self.audio:
+            await self._speak_feedback(
+                text=text,
+                voice_name=chosen_voice,
+                tts_model=tts_m,
+                client=cli,
+                voice_accent=chosen_accent,
+                voice_speed=v_speed,
+                stop_event=stop_ev,
+            )
+            return {"success": True, "voice": chosen_voice, "accent": chosen_accent}
+
+        # Engine is stopped: synthesize with allow_when_stopped=True and stream directly via sounddevice
+        pcm_chunks: List[bytes] = []
+        self._kill_playback_flag = False
+        await self._stream_synthesize_speech(
+            text=text,
+            tts_engine=tts_m,
+            voice_name=chosen_voice,
+            client=cli,
+            on_pcm_chunk=lambda c: pcm_chunks.append(c) if (c and not stop_ev.is_set()) else None,
+            stop_event=stop_ev,
+            voice_accent=chosen_accent,
+            voice_speed=v_speed,
+            allow_when_stopped=True,
+        )
+        pcm_all = b"".join(pcm_chunks)
+        if pcm_all and not stop_ev.is_set():
+            def _play_pcm():
+                try:
+                    import sounddevice as sd
+                    audio_arr = np.frombuffer(pcm_all, dtype=np.int16)
+                    if len(audio_arr) == 0:
+                        return
+                    sd.stop()
+                    sd.play(audio_arr, samplerate=24000, blocking=False)
+                    total_sec = len(audio_arr) / 24000.0
+                    elapsed = 0.0
+                    while elapsed < total_sec and not stop_ev.is_set():
+                        time.sleep(0.05)
+                        elapsed += 0.05
+                    if stop_ev.is_set():
+                        sd.stop()
+                except Exception as play_err:
+                    logger.debug(f"[PREVIEW TTS] Playback error: {play_err}")
+            await asyncio.to_thread(_play_pcm)
+        return {"success": True, "voice": chosen_voice, "accent": chosen_accent}
 
     def _build_live_config(
         self,
@@ -8252,12 +8644,13 @@ class AetherEngine:
         live_tools = self._filter_tools_for_workspace(get_all_tool_declarations())
 
         cfg = self.config_getter() if self.config_getter else {}
+        roster_voice, roster_accent = self._resolve_active_game_primary_voice()
         if voice_name is None:
-            voice_name = api_cfg.get("voice_name") or cfg.get("tts_voice") or "Aoede"
+            voice_name = roster_voice or api_cfg.get("voice_name") or cfg.get("tts_voice") or "Aoede"
         if temperature is None:
             temperature = float(api_cfg.get("temperature", 1.0))
         preferred_language = resolve_preferred_language_code(cfg)
-        live_accent = api_cfg.get("voice_accent") or (cfg.get("voice_accent") if isinstance(cfg, dict) else None) or "default"
+        live_accent = roster_accent or api_cfg.get("voice_accent") or (cfg.get("voice_accent") if isinstance(cfg, dict) else None) or "default"
         live_lang_code = resolve_accent_language_code(live_accent) or preferred_language
 
         resumption_config = None
@@ -9187,7 +9580,7 @@ class AetherEngine:
                     asyncio.run_coroutine_threadsafe(self._live_stt_client.close(), loop)
                 except Exception:
                     pass
-            if getattr(self, "_tts_live_session", None) is not None:
+            if getattr(self, "_tts_live_cache", None) or getattr(self, "_tts_live_session", None) is not None:
                 try:
                     asyncio.run_coroutine_threadsafe(self._close_tts_live_session(), loop)
                 except Exception:
