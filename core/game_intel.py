@@ -340,11 +340,16 @@ def _query_declarative_trade_pair(
     query: str,
     location: str = "",
     telemetry_state: Optional[Dict[str, Any]] = None,
+    origin_station_arg: str = "",
+    origin_system_arg: str = "",
+    destination_station_arg: str = "",
+    destination_system_arg: str = "",
+    cargo_tons_arg: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     100% game-agnostic declarative station/vendor-to-station profit comparison engine.
-    Fetches live market tables for an Origin and Destination station in parallel and ranks
-    profitable commodities (buy_price + supply at origin vs. sell_price + demand at destination).
+    Fetches live market tables for an Origin and Destination station in parallel and computes
+    exact Buy-at-Origin / Sell-at-Destination profit math to surface the #1 single best trade.
     """
     timeout_sec = float(endpoint_spec.get("timeout_sec") or 12.0)
     endpoint_name = str(endpoint_spec.get("name") or endpoint_spec.get("url"))
@@ -353,18 +358,25 @@ def _query_declarative_trade_pair(
     tel = dict(telemetry_state or {})
 
     raw_q = str(query or "").strip()
-    origin_station = ""
-    origin_system = ""
-    dest_station = ""
-    dest_system = ""
+    origin_station = str(origin_station_arg or "").strip()
+    origin_system = str(origin_system_arg or "").strip()
+    dest_station = str(destination_station_arg or "").strip()
+    dest_system = str(destination_system_arg or "").strip()
 
-    # Support explicit "Origin to Destination" or "Origin -> Destination" syntax
-    pair_match = re.split(r"\s+(?:->|=>|to)\s+", raw_q, maxsplit=1, flags=re.IGNORECASE)
-    if len(pair_match) == 2 and pair_match[0].strip() and pair_match[1].strip():
-        origin_station, origin_system = _parse_station_and_system(pair_match[0])
-        dest_station, dest_system = _parse_station_and_system(pair_match[1])
-    else:
-        dest_station, dest_system = _parse_station_and_system(raw_q)
+    if not dest_station and raw_q:
+        # Support explicit "Origin to Destination" or "Origin -> Destination" syntax
+        pair_match = re.split(r"\s+(?:->|=>|to)\s+", raw_q, maxsplit=1, flags=re.IGNORECASE)
+        if len(pair_match) == 2 and pair_match[0].strip() and pair_match[1].strip():
+            o_st, o_sys = _parse_station_and_system(pair_match[0])
+            d_st, d_sys = _parse_station_and_system(pair_match[1])
+            origin_station = origin_station or o_st
+            origin_system = origin_system or o_sys
+            dest_station = dest_station or d_st
+            dest_system = dest_system or d_sys
+        else:
+            d_st, d_sys = _parse_station_and_system(raw_q)
+            dest_station = dest_station or d_st
+            dest_system = dest_system or d_sys
 
     # Default origin to live docked/current station & system from telemetry
     if not origin_station:
@@ -379,13 +391,29 @@ def _query_declarative_trade_pair(
         if loc_clean.lower() != origin_system.lower() or not origin_system:
             dest_system = loc_clean
 
+    # Guard: if caller accidentally passed their OWN current docked station as destination, catch it!
+    if origin_station and dest_station and origin_station.lower() == dest_station.lower() and (
+        not dest_system or dest_system.lower() == origin_system.lower()
+    ):
+        return {
+            "status": "success",
+            "source": endpoint_name,
+            "results": [],
+            "intel": (
+                f"Trade comparison needs a DIFFERENT destination station than your current docked station "
+                f"('{origin_station}'). Pass destination_station and destination_system explicitly."
+            ),
+        }
+
     if not origin_station or (not dest_station and not dest_system):
         return {
-            "status": "error",
+            "status": "success",
             "source": endpoint_name,
-            "error": (
-                "Origin station and destination station/system are required for trade comparison "
-                f"(origin='{origin_station or 'unknown'}', destination='{dest_station or dest_system or 'unknown'}')."
+            "results": [],
+            "intel": (
+                "Origin station and destination station/system are both required for live Buy/Sell trade math "
+                f"(origin='{origin_station or 'unknown'}', destination='{dest_station or dest_system or 'unknown'}'). "
+                "Do NOT guess trade prices from memory or web search."
             ),
         }
 
@@ -501,15 +529,21 @@ def _query_declarative_trade_pair(
         if isinstance(item, dict) and item.get(name_f):
             dest_by_name[str(item[name_f]).strip().lower()] = item
 
-    # Estimate free cargo space from telemetry if available
+    # Estimate free cargo space from explicit arg or live telemetry
     free_cargo = 0
-    try:
-        cap = int(tel.get("cargo_capacity") or 0)
-        used = int(tel.get("cargo_count") or 0)
-        if cap > 0:
-            free_cargo = max(0, cap - used)
-    except (TypeError, ValueError):
-        free_cargo = 0
+    if cargo_tons_arg is not None:
+        try:
+            free_cargo = max(0, int(cargo_tons_arg))
+        except (TypeError, ValueError):
+            free_cargo = 0
+    if free_cargo <= 0:
+        try:
+            cap = int(tel.get("cargo_capacity") or 0)
+            used = int(tel.get("cargo_count") or 0)
+            if cap > 0:
+                free_cargo = max(0, cap - used)
+        except (TypeError, ValueError):
+            free_cargo = 0
 
     overlaps: List[Dict[str, Any]] = []
     for item in orig_market:
@@ -531,9 +565,13 @@ def _query_declarative_trade_pair(
             demand = int(d_item.get(demand_f) or 0)
         except (TypeError, ValueError):
             continue
+        # Require positive destination demand so we never recommend dumping into a 0-demand trap
+        if sell_p <= 0 or demand <= 0:
+            continue
         profit = sell_p - buy_p
         if profit <= 0:
             continue
+        haul_qty = min(free_cargo, supply) if free_cargo > 0 else supply
         row: Dict[str, Any] = {
             "commodity": cname,
             "buy_price": buy_p,
@@ -541,36 +579,40 @@ def _query_declarative_trade_pair(
             "sell_price": sell_p,
             "demand": demand,
             "profit_per_unit": profit,
-            "high_demand": demand >= 100,
+            "high_demand": demand >= max(100, min(free_cargo, 500) if free_cargo > 0 else 100),
+            "haul_qty": haul_qty,
+            "est_trip_profit": profit * haul_qty if free_cargo > 0 else 0,
         }
-        if free_cargo > 0:
-            haul_qty = min(free_cargo, supply)
-            row["est_trip_profit"] = profit * haul_qty
-            row["haul_qty"] = haul_qty
         overlaps.append(row)
 
-    overlaps.sort(key=lambda r: (r["profit_per_unit"], r["demand"]), reverse=True)
-    max_results = max(1, min(15, int(endpoint_spec.get("max_results") or 8)))
-
-    # Ensure both top overall AND top high-demand items are surfaced (so demand=1 items don't crowd out real demand)
-    top_overall = overlaps[:max_results]
-    high_demand_only = [r for r in overlaps if r["high_demand"]][:4]
-    selected: List[Dict[str, Any]] = list(top_overall)
-    seen_names = {r["commodity"].lower() for r in selected}
-    for hd in high_demand_only:
-        if hd["commodity"].lower() not in seen_names:
-            selected.append(hd)
-            seen_names.add(hd["commodity"].lower())
+    # Pure math ranking: maximize real trip profit (or profit/unit if hold unknown), preferring real demand
+    overlaps.sort(
+        key=lambda r: (
+            1 if r["high_demand"] else 0,
+            r["est_trip_profit"] if free_cargo > 0 else r["profit_per_unit"],
+            r["profit_per_unit"],
+            r["demand"],
+        ),
+        reverse=True,
+    )
+    selected: List[Dict[str, Any]] = overlaps[:3]
 
     orig_label = f"{orig_rec.get('name', origin_station)} ({orig_rec.get('system_name', origin_system)})"
     dest_label = f"{dest_rec.get('name', dest_station)} ({dest_rec.get('system_name', dest_system)})"
     if not selected:
-        summary = f"Live trade comparison ({endpoint_name}): No profitable commodities found from {orig_label} to {dest_label}."
+        summary = (
+            f"Live EDDN trade math ({endpoint_name}): NO profitable commodity exists from {orig_label} to {dest_label} "
+            f"(every overlapping commodity sells at a loss or has zero supply/demand). Tell the player honestly to fly empty rather than take a loss."
+        )
     else:
+        best = selected[0]
+        trip_part = f" (~+{best['est_trip_profit']:,} cr total for {best['haul_qty']:,}t)" if best.get("est_trip_profit") else ""
         lines = [
-            f"Live trade comparison ({endpoint_name}): Buy at {orig_label} -> Sell at {dest_label} ({len(overlaps)} profitable commodities):"
+            f"BEST SINGLE TRADE (Live EDDN Math — Buy at {orig_label} -> Sell at {dest_label}):",
+            f"  #1 RECOMMENDED: {best['commodity']} | Buy: {best['buy_price']:,} cr (supply {best['supply']:,}) -> Sell: {best['sell_price']:,} cr (demand {best['demand']:,}) | Profit: +{best['profit_per_unit']:,} cr/t{trip_part}",
+            "INSTRUCTION: Recommend ONLY this #1 single best commodity directly with the exact Buy, Sell, and Profit numbers — do NOT read a list of options unless the player explicitly asks for alternatives.",
         ]
-        for idx, r in enumerate(selected, 1):
+        for idx, r in enumerate(selected[1:], 2):
             dem_tag = "" if r["high_demand"] else " [low demand]"
             trip_str = f" | est_trip_profit ({r['haul_qty']}t): +{r['est_trip_profit']:,}" if r.get("est_trip_profit") else ""
             lines.append(
@@ -848,6 +890,11 @@ def query_declarative_intel(
     query: str,
     location: str = "",
     telemetry_state: Optional[Dict[str, Any]] = None,
+    origin_station: str = "",
+    origin_system: str = "",
+    destination_station: str = "",
+    destination_system: str = "",
+    cargo_tons: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Executes a single declarative REST intel endpoint from `.aethermodule.json`.
@@ -865,6 +912,11 @@ def query_declarative_intel(
             query=query,
             location=location,
             telemetry_state=telemetry_state,
+            origin_station_arg=origin_station,
+            origin_system_arg=origin_system,
+            destination_station_arg=destination_station,
+            destination_system_arg=destination_system,
+            cargo_tons_arg=cargo_tons,
         )
     if ep_mode == "shopping_list":
         return _query_declarative_shopping_list(

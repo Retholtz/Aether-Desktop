@@ -7,6 +7,7 @@ vision-based navigation, tool declaration fencing, and strict in-character immer
 import asyncio
 import os
 import re
+import threading
 from dataclasses import dataclass
 from typing import Optional, Dict, Any, List, Set, Tuple, Callable
 
@@ -40,6 +41,7 @@ class GameEngine:
         "trigger_game_action",
         "toggle_game_mode",
         "query_game_intel",
+        "query_player_profile",
         "record_copilot_observation",
         "update_game_scratchpad",
         "get_game_scratchpad",
@@ -67,6 +69,12 @@ class GameEngine:
         "get_hardware_telemetry",
     }
 
+    ELITE_DANGEROUS_TOOL_NAMES: Set[str] = {
+        "plot_neutron_route",
+        "plot_cargo_vector",
+        "plot_xeno_survey",
+    }
+
     def __init__(
         self,
         engine=None,
@@ -88,6 +96,16 @@ class GameEngine:
         self.chitchat_manager = CompanionChitChatManager(self.manager, engine=self.engine)
 
         def _on_telemetry_event(game_id: str, event_type: str, raw_event: Dict[str, Any], state_snapshot: Dict[str, Any]):
+            try:
+                from core.ed_plotter import is_elite_dangerous_game
+                prof = self.manager.get_profile(game_id)
+                if is_elite_dangerous_game(game_id, prof):
+                    if getattr(self.manager, "ed_plotter", None) is not None:
+                        self.manager.ed_plotter.handle_journal_event(event_type, raw_event, state_snapshot)
+                    if getattr(self.manager, "eddn_worker", None) is not None:
+                        self.manager.eddn_worker.handle_journal_event(game_id, event_type, raw_event, state_snapshot)
+            except Exception as e:
+                logger.debug("[GAME_ENGINE] Elite plotter/EDDN event hook error: %s", e)
             try:
                 self.trigger_engine.handle_event(game_id, event_type, raw_event, state_snapshot)
             except Exception as e:
@@ -507,8 +525,12 @@ class GameEngine:
                 elif conf_level == "succinct":
                     act_label = str(macro_res.get("action") or "Done").strip()
                     tts_out = f"{act_label}." if len(act_label.split()) <= 4 else "Done."
-                elif conf_level == "verbose" and has_explicit_ack:
-                    tts_out = ack_msg
+                elif conf_level == "verbose":
+                    tts_out = self._format_verbose_macro_ack(
+                        action_label=str(macro_res.get("action") or "").strip(),
+                        raw_ack=str(macro_res.get("ack") or "").strip(),
+                        verbose_acks=macro_res.get("verbose_acks"),
+                    )
                 return GameInterceptionResult(
                     handled=True,
                     action_type="fast_path_macro",
@@ -531,6 +553,86 @@ class GameEngine:
                 )
 
         return GameInterceptionResult(handled=False)
+
+    def _format_verbose_macro_ack(
+        self,
+        action_label: str,
+        raw_ack: str = "",
+        verbose_acks: Optional[list] = None,
+    ) -> Optional[str]:
+        """
+        Formats a natural, varied, $0.00 in-character confirmation for Verbose mode
+        instead of reading robotic keybind labels like 'Toggle FSD'.
+        100% game-agnostic: honors declarative `verbose_acks` from the game module/profile,
+        and cleanly humanizes generic 'Toggle/Deploy/Retract/Engage <X>' labels.
+        """
+        import random
+
+        callsign = ""
+        if self.manager:
+            active_id = self.manager.data.get("active_profile", "")
+            prof = self.manager.get_profile(active_id) if active_id else None
+            if isinstance(prof, dict):
+                raw_cs = str(prof.get("player_callsign") or "").strip()
+                if raw_cs:
+                    callsign = raw_cs.split(";")[0].split(",")[0].strip()
+
+        if isinstance(verbose_acks, list):
+            choices = [str(x).strip() for x in verbose_acks if str(x).strip()]
+            if choices:
+                chosen = random.choice(choices)
+                return chosen.replace("{callsign}", callsign or "pilot")
+
+        base = (raw_ack or action_label or "").strip()
+        if not base:
+            return None
+
+        # If already a full conversational sentence (not a robotic "Toggle/Cycle/Executed:" label), keep it
+        low = base.lower()
+        is_robotic = low.startswith(("toggle ", "cycle ", "executed:", "trigger ", "activate "))
+        if not is_robotic and len(base.split()) >= 4:
+            return base
+
+        # Strip robotic prefix to get the clean subsystem/action subject
+        subject = re.sub(r"^(?:toggle|cycle|executed:|trigger|activate)\s+", "", base, flags=re.IGNORECASE).strip(" .")
+        if not subject:
+            return base
+
+        cs_suffix = f", {callsign}" if callsign else ""
+        if low.startswith("deploy "):
+            subj_clean = re.sub(r"^deploy\s+", "", subject, flags=re.IGNORECASE).strip()
+            variants = [
+                f"Deploying {subj_clean}{cs_suffix}.",
+                f"{subj_clean} deploying now{cs_suffix}.",
+                f"On it — {subj_clean} coming out.",
+            ]
+        elif low.startswith("retract "):
+            subj_clean = re.sub(r"^retract\s+", "", subject, flags=re.IGNORECASE).strip()
+            variants = [
+                f"Retracting {subj_clean}{cs_suffix}.",
+                f"Stowing {subj_clean} now{cs_suffix}.",
+                f"{subj_clean} coming back in.",
+            ]
+        elif low.startswith("engage "):
+            subj_clean = re.sub(r"^engage\s+", "", subject, flags=re.IGNORECASE).strip()
+            variants = [
+                f"Engaging {subj_clean}{cs_suffix}.",
+                f"Spooling up {subj_clean}{cs_suffix}.",
+                f"{subj_clean} engaged.",
+            ]
+        elif "fsd" in subject.lower() or "frame shift" in subject.lower():
+            variants = [
+                f"Spooling up the Frame Shift Drive{cs_suffix}.",
+                f"Engaging Frame Shift Drive{cs_suffix}.",
+                f"Frame Shift Drive charging up{cs_suffix}.",
+            ]
+        else:
+            variants = [
+                f"Cycling {subject}{cs_suffix}.",
+                f"{subject} toggled{cs_suffix}.",
+                f"On it — {subject} switched.",
+            ]
+        return random.choice(variants)
 
     async def trigger_action_async(self, phrase: str) -> dict:
         """Executes hardware scancodes in a background thread to prevent asyncio event loop stalls."""
@@ -719,6 +821,13 @@ class GameEngine:
             f"   - Use `get_game_scratchpad`, `update_game_scratchpad`, `record_copilot_observation`, and `search_copilot_log` for notes/intel. NEVER write vague placeholders like 'requirements logged' — when asked to note an on-screen manifest or start a new build/base, inspect the screen for actual item quantities (or tell the player if it's unreadable) and save the site via `remember_game_poi`.\n"
             f"4. AUXILIARY CONSOLES: Open/move companion tools or databases to secondary monitors with `launch_application`, `navigate_browser`, `move_window_to_monitor`, `focus_window`, `close_window` (never close the game).\n"
         )
+        from core.ed_plotter import is_elite_dangerous_game
+        if active_id and is_elite_dangerous_game(active_id, prof):
+            immersion_banner += (
+                "5. ELITE DANGEROUS ROUTE PLOTTER: Use `plot_neutron_route`, `plot_cargo_vector`, or `plot_xeno_survey` "
+                "for Neutron Superhighway, Cargo Vector trade routes, and Xeno-Survey exobiology routes — they automatically "
+                "use current ship/system telemetry and populate the Plotter tab & next-hop clipboard.\n"
+            )
         game_context = self.manager.get_active_game_context(include_personality=False, include_live_telemetry=include_live_telemetry)
         return f"{immersion_banner}\n\n{game_context}"
 
@@ -726,11 +835,15 @@ class GameEngine:
 
     def get_allowed_tool_names(self) -> Set[str]:
         """Returns allowed tool names for active game mode, including profile-specific and trusted extension tools."""
+        from core.ed_plotter import is_elite_dangerous_game
+
         tools = set(self.CORE_GAME_TOOL_NAMES)
         tools.update(getattr(self, "_extension_tool_names", set()))
         active_id = self.manager.data.get("active_profile", "")
         if active_id:
             prof = self.manager.get_profile(active_id) or {}
+            if is_elite_dangerous_game(active_id, prof):
+                tools.update(self.ELITE_DANGEROUS_TOOL_NAMES)
             extra_tools = prof.get("extra_tools", [])
             if isinstance(extra_tools, (list, set, tuple)):
                 tools.update(extra_tools)

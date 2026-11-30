@@ -145,7 +145,7 @@ def evaluate_condition(condition_str: str, state_flags: Dict[str, Any]) -> bool:
         py_expr = re.sub(r"\|\|", " or ", py_expr)
         py_expr = re.sub(r"!(?!=)", " not ", py_expr)
         py_expr = re.sub(r"\btrue\b", "True", py_expr, flags=re.IGNORECASE)
-        py_expr = re.sub(r"\bfalse\b", "False", py_expr, flags=re.IGNORECASE)
+        py_expr = re.sub(r"\bfalse\b", "False", py_expr, flags=re.IGNORECASE).strip()
 
         tree = ast.parse(py_expr, mode="eval")
 
@@ -311,7 +311,7 @@ def _fuzzy_match_phrase(clean: str, candidates: Dict[str, Any], threshold: float
     return None
 
 
-def _resolve_bind_entry(phrase: str, profile: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _resolve_bind_entry(phrase: str, profile: Dict[str, Any], allow_fuzzy: bool = True) -> Optional[Dict[str, Any]]:
     clean = str(phrase or "").lower().strip()
     if not clean:
         return None
@@ -333,6 +333,8 @@ def _resolve_bind_entry(phrase: str, profile: Dict[str, Any]) -> Optional[Dict[s
         act_id = str(item.get("action_id") or "").lower().strip()
         if clean == n_low or clean in aliases or (act_id and clean == act_id):
             return item
+    if not allow_fuzzy:
+        return None
     fuzzy = _fuzzy_match_phrase(clean, alias_map, threshold=0.80)
     if fuzzy:
         matched_k, matched_item, score = fuzzy
@@ -430,7 +432,9 @@ class MacroRunner:
                 if clean_phrase == exp_alias:
                     matched_candidates.append((sname_low, exp_item))
 
-        if not matched_candidates and seq_alias_map:
+        # Only fuzzy-match sequences if there is NO exact keybind/alias match
+        # (prevents 'engage supercruise' from fuzzy-matching 'engage supercruise assist' over the exact keybind!).
+        if not matched_candidates and seq_alias_map and not _resolve_bind_entry(clean_phrase, profile, allow_fuzzy=False):
             fuzzy_seq = _fuzzy_match_phrase(clean_phrase, seq_alias_map, threshold=0.80)
             if fuzzy_seq:
                 matched_alias, (sname_low, item), score = fuzzy_seq

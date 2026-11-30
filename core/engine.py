@@ -1739,6 +1739,46 @@ class AetherEngine:
         except Exception:
             return False
 
+    def _format_standby_status_message(self, agent_name: str = "Aether", wake_phrase: str = "") -> str:
+        """Returns an accurate Standby HUD message (PTT key prompt in PTT mode, wake phrase in Always-On mode)."""
+        try:
+            cfg = self.config_getter() if callable(getattr(self, "config_getter", None)) else {}
+            aud = cfg.get("audio", {}) if isinstance(cfg, dict) else {}
+            mode = str(aud.get("mode") or getattr(getattr(self, "audio", None), "mode", "always_on") or "always_on").lower()
+            if mode == "ptt":
+                ptt_type = str(aud.get("ptt_type") or "hold").lower()
+                key_disp = str(aud.get("ptt_key_display") or aud.get("ptt_key") or "PTT").strip()
+                ctrl_disp = str(aud.get("ptt_controller_display") or "").strip()
+                trigger_lbl = f"{key_disp} / {ctrl_disp}" if ctrl_disp else key_disp
+                verb = "Hold" if ptt_type == "hold" else "Press"
+                return f"Standby — {verb} {trigger_lbl} to talk."
+            wp = wake_phrase or getattr(getattr(getattr(self, "audio", None), "wake_detector", None), "wake_phrase", "") or f"hey {agent_name.lower()}"
+            return f"Standby — Say '{wp}' to wake {agent_name}."
+        except Exception:
+            return f"Standby — Ready."
+
+    def _apply_active_game_stt_corrections(self, transcript: str) -> str:
+        """Applies merged per-game STT Lexicon (module defaults + user/auto-learned entries) and records raw voice utterance for self-healing."""
+        if not transcript:
+            return transcript
+        try:
+            ge = getattr(self, "game_engine", None)
+            gm = getattr(ge, "manager", None) if ge else None
+            gid = gm.data.get("active_profile", "") if (gm and isinstance(getattr(gm, "data", None), dict)) else ""
+            if not gid:
+                return transcript
+            from core.local_stt import apply_game_stt_corrections
+            corr = gm.get_merged_stt_corrections(gid) if hasattr(gm, "get_merged_stt_corrections") else {}
+            fixed = apply_game_stt_corrections(transcript, corr) if corr else transcript
+            if fixed != transcript:
+                logger.info(f"[LOCAL STT VOCAB] Corrected '{transcript}' -> '{fixed}'")
+            if hasattr(gm, "set_last_voice_utterance"):
+                gm.set_last_voice_utterance(fixed)
+            return fixed
+        except Exception:
+            pass
+        return transcript
+
     def _desired_pipeline_mode(self) -> str:
         """Resolves whether the engine should run 'modular' or 'live' given config, TTRPG, and Game Economy Mode."""
         cfg = self.config_getter() if callable(self.config_getter) else {}
@@ -2447,8 +2487,9 @@ class AetherEngine:
 
         # Common core stop commands
         core_stops = {
-            "stop", "halt", "cancel", "shut up", "be quiet", "quiet", "silence",
-            "stop talking", "stop speaking", "stop it"
+            "stop", "stop that", "halt", "cancel", "cancel that", "abort", "abort task",
+            "belay that", "never mind", "nevermind", "shut up", "be quiet", "quiet",
+            "silence", "stop talking", "stop speaking", "stop it"
         }
 
         # Check raw clean match
@@ -2714,7 +2755,7 @@ class AetherEngine:
             await duck_svc.duck()
         elif new_state in ("thinking", "transcribing", "executing", "idle", "ready", "standby", "listening", "disconnected"):
             await duck_svc.unduck()
-        elif new_state == "hearing" and not duck_on_listening:
+        elif new_state == "hearing" and not duck_on_listening and not getattr(self, "is_speaking", False):
             await duck_svc.unduck()
 
     def save_settings(self, settings_dict: Optional[dict] = None) -> None:
@@ -3135,6 +3176,7 @@ class AetherEngine:
 
         if callout_text:
             try:
+                self._last_proactive_callout = (time.time(), str(callout_text).strip())
                 self.post_proactive_event(alert_text=callout_text, source="Co-Pilot")
                 # Feed the spoken line back into Chit-Chat anti-repetition history immediately
                 try:
@@ -3581,7 +3623,7 @@ class AetherEngine:
             if self.audio and hasattr(self.audio, "wake_detector") and self.audio.wake_detector and self.audio.wake_word_enabled:
                 if self.audio.wake_detector.state == AudioGateState.IDLE_LISTENING:
                     wake_phrase = self.audio.wake_detector.wake_phrase
-                    self.notify("status", {"state": "standby", "message": f"Standby — Say '{wake_phrase}' to wake {agent_name}."})
+                    self.notify("status", {"state": "standby", "message": self._format_standby_status_message(agent_name, wake_phrase)})
                 else:
                     self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
             else:
@@ -4739,7 +4781,7 @@ class AetherEngine:
                             self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
                         else:
                             wake_phrase = cfg.get("wake_phrase", f"Hey {agent_name}")
-                            self.notify("status", {"state": "standby", "message": f"Standby — Say '{wake_phrase}' to wake {agent_name}."})
+                            self.notify("status", {"state": "standby", "message": self._format_standby_status_message(agent_name, wake_phrase)})
                     else:
                         self.conn_mgr.set_disconnected(reason="Server 1011 transient reset")
                         self.notify("status", {"state": "reconnecting", "message": "Refreshing live session..."})
@@ -4761,7 +4803,7 @@ class AetherEngine:
                             self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
                         else:
                             wake_phrase = cfg.get("wake_phrase", f"Hey {agent_name}")
-                            self.notify("status", {"state": "standby", "message": f"Standby — Say '{wake_phrase}' to wake {agent_name}."})
+                            self.notify("status", {"state": "standby", "message": self._format_standby_status_message(agent_name, wake_phrase)})
                     else:
                         self.conn_mgr.set_disconnected(reason="Gateway closure")
             elif not self.is_running:
@@ -5038,7 +5080,7 @@ class AetherEngine:
         if wake_enabled and audio_cfg.get("mode", "always_on") != "ptt":
             self.notify("status", {
                 "state": "standby",
-                "message": f"Standby — Say '{wake_phrase_str}' to wake {agent_name}."
+                "message": self._format_standby_status_message(agent_name, wake_phrase_str)
             })
         else:
             self.notify("status", {
@@ -5375,6 +5417,8 @@ class AetherEngine:
                                 loc_kind = loc_engine.model_info.get("model_kind") or "local_stt"
                                 clean_loc = (loc_txt or "").strip()
                                 if clean_loc:
+                                    clean_loc = self._apply_active_game_stt_corrections(clean_loc)
+                                if clean_loc:
                                     if live_stt is not None:
                                         try:
                                             await live_stt.discard_turn()
@@ -5492,7 +5536,7 @@ class AetherEngine:
                                     self.audio.wake_detector.check_sleep_transcript(user_prompt)
                                     self.notify("status", {
                                         "state": "standby",
-                                        "message": f"Standby — Say '{self.audio.wake_detector.wake_phrase}' to wake {agent_name}."
+                                        "message": self._format_standby_status_message(agent_name)
                                     })
                                     self.notify("chat_event", {
                                         "type": "system",
@@ -5712,7 +5756,13 @@ class AetherEngine:
                                 "source": "system"
                             })
 
-                        if intercept.tts_message:
+                        # Skip spoken confirmation for immediate triggers when TTS/Chit-Chat is already speaking
+                        # (regardless of Confirmation level) so triggers never interrupt or talk over active speech.
+                        is_immediate_trigger = (
+                            intercept.action_type in ("fast_path_macro", "replay_capture")
+                            or (intercept.action_type.startswith("media_") and intercept.action_type != "media_query")
+                        )
+                        if intercept.tts_message and not (is_immediate_trigger and getattr(self, "is_speaking", False)):
                             await self._speak_feedback(
                                 intercept.tts_message,
                                 voice_name=voice_name,
@@ -5850,18 +5900,44 @@ class AetherEngine:
                 t_llm_0 = time.perf_counter()
                 turn_config = self._execute_turn_modular(user_prompt, temperature=temperature)
                 turn_payload = user_prompt
-                # Economy Mode Static-Prefix Preservation: attach fresh live telemetry to the END of the
-                # user turn so `system_instruction` stays 100% byte-identical and hits Google's 90% prefix cache!
+                # Economy Mode Static-Prefix Preservation: attach fresh live telemetry + recent Chit-Chat remarks
+                # to the END of the user turn so `system_instruction` stays 100% byte-identical (90% cache hit)
+                # AND Aether remembers what it said in proactive Chit-Chat (both the full latest remark & recent log)!
+                extra_blocks = []
+                last_pro = getattr(self, "_last_proactive_callout", None)
+                if isinstance(last_pro, tuple) and len(last_pro) == 2:
+                    pro_ts, pro_txt = last_pro
+                    age_sec = time.time() - float(pro_ts or 0.0)
+                    if pro_txt and 0.0 <= age_sec <= 120.0:
+                        extra_blocks.append(
+                            f"[YOUR OWN RECENT SPOKEN CO-PILOT REMARK ({int(age_sec)}s ago) — IF THE PLAYER IS COMMENTING ON OR REACTING TO THIS, CONTINUE THIS EXACT CONVERSATION]:\n\"{pro_txt}\""
+                        )
+                    self._last_proactive_callout = None
+                try:
+                    ge = getattr(self, "game_engine", None)
+                    cc_mgr = getattr(ge, "chitchat_manager", None) if ge else None
+                    recent_cc = list(getattr(cc_mgr, "_recent_spoken_lines", []) or [])[-4:] if cc_mgr else []
+                    if recent_cc:
+                        extra_blocks.append(
+                            "[RECENT CO-PILOT CHIT-CHAT LOG THIS SESSION]:\n" + "\n".join(f"- {x}" for x in recent_cc)
+                        )
+                except Exception:
+                    pass
                 if self.is_game_economy_mode_active():
                     try:
                         mgr = getattr(self, "game_mgr", None) or getattr(getattr(self, "game_engine", None), "manager", None)
                         adp = getattr(mgr, "active_telemetry_adapter", None) if mgr else None
                         if adp and hasattr(adp, "is_active") and adp.is_active():
                             tel_tail = adp.get_summary_prompt_context()
+                            loc_tail = mgr.format_session_locations_context() if hasattr(mgr, "format_session_locations_context") else ""
                             if tel_tail:
-                                turn_payload = f"{user_prompt}\n\n[LIVE SHIP/GAME TELEMETRY]:\n{tel_tail}"
+                                extra_blocks.append(f"[LIVE SHIP/GAME TELEMETRY]:\n{tel_tail}")
+                            if loc_tail:
+                                extra_blocks.append(loc_tail)
                     except Exception:
                         pass
+                if extra_blocks:
+                    turn_payload = f"{user_prompt}\n\n" + "\n\n".join(extra_blocks)
                 try:
                     response, ft_ms = await self._stream_chat_message_resilient(
                         chat,
@@ -5896,18 +5972,112 @@ class AetherEngine:
                                     "user_prompt": user_prompt
                                 })
 
-                # 3. Handle Tool Calls / Dynamic Scripts Execution Loop
+                # 3. Handle Tool Calls / Dynamic Scripts Execution Loop (with instant kill-phrase & latest-command preemption!)
                 turn_tools_used = []
                 loop_count = 0
-                max_tool_turns = 25  # Extended from 10 to allow complex multi-stage workflows (e.g. Gmail search + Google Docs export) to finish
+                max_tool_turns = 12 if self.is_game_economy_mode_active() else 25
                 t_tools_0 = time.perf_counter()
                 blocked_by_whitelist = False
+                tool_loop_preempted = False
+
+                async def _poll_tool_loop_preemption() -> Optional[str]:
+                    """
+                    Checks if the user sent a new text prompt or finalized PTT voice command while a tool
+                    loop is running. If so, cancels the current loop immediately:
+                    - Kill/Stop/Cancel phrase -> stops everything cleanly (returns '__STOP__').
+                    - Any new command -> preempts the old tool loop so the latest command takes over (returns text).
+                    """
+                    # 1) Check text queue first
+                    if hasattr(self, "_text_queue") and self._text_queue is not None and not self._text_queue.empty():
+                        try:
+                            nxt = self._text_queue.get_nowait()
+                            if nxt and str(nxt).strip():
+                                return str(nxt).strip()
+                        except Exception:
+                            pass
+                    # 2) Check finalized PTT voice utterance queue
+                    if self.audio and getattr(self.audio, "utterance_queue", None) and not self.audio.utterance_queue.empty():
+                        try:
+                            wav = self.audio.utterance_queue.get_nowait()
+                        except Exception:
+                            wav = None
+                        if wav and len(wav) >= 1000:
+                            heard = ""
+                            try:
+                                if self._should_use_local_game_stt(require_ptt=False):
+                                    from core.local_stt import get_local_game_stt
+                                    loc_txt, _ = await asyncio.to_thread(get_local_game_stt().transcribe_wav_bytes, wav)
+                                    heard = self._apply_active_game_stt_corrections((loc_txt or "").strip())
+                                if not heard and self.client is not None:
+                                    fb = await asyncio.to_thread(
+                                        self.client.models.generate_content,
+                                        model=self._get_tier1_fast_model(prefer_fast=True),
+                                        contents=[types.Part.from_bytes(data=wav, mime_type="audio/wav"), "Transcribe verbatim."],
+                                        config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=80),
+                                    )
+                                    heard = (getattr(fb, "text", "") or "").strip()
+                            except Exception:
+                                heard = ""
+                            if heard:
+                                low_h = re.sub(r"[^\w\s]", "", heard.lower()).strip()
+                                stop_phrases = {
+                                    "stop", "stop that", "stop aether", "aether stop", "cancel", "cancel that",
+                                    "abort", "abort task", "stop task", "never mind", "nevermind", "belay that",
+                                    f"stop {agent_name.lower()}", f"{agent_name.lower()} stop",
+                                }
+                                if (
+                                    low_h in stop_phrases
+                                    or low_h.startswith("stop aether")
+                                    or low_h.startswith("aether stop")
+                                    or self._is_kill_command(heard, kill_phrase, agent_name)
+                                ):
+                                    return "__STOP__"
+                                return heard
+                    return None
+
                 while self.is_running and getattr(response, "function_calls", None) and loop_count < max_tool_turns:
+                    preempt_cmd = await _poll_tool_loop_preemption()
+                    if preempt_cmd is not None:
+                        tool_loop_preempted = True
+                        self.kill_audio()
+                        if preempt_cmd == "__STOP__":
+                            logger.info("[TOOL PREEMPT] User issued Stop/Cancel during tool loop — aborting active task.")
+                            self.notify("chat_event", {"type": "system", "content": "🛑 Active task aborted by user.", "source": "system"})
+                            await self._speak_feedback("Stopped.")
+                        else:
+                            logger.info(f"[TOOL PREEMPT] New user command '{preempt_cmd}' preempted active tool loop -> taking over as primary turn.")
+                            self.notify("chat_event", {"type": "system", "content": f"⚡ Switched to latest command: {preempt_cmd}", "source": "system"})
+                            # Drain any older queued commands so ONLY the latest command runs
+                            while self._text_queue and not self._text_queue.empty():
+                                try:
+                                    self._text_queue.get_nowait()
+                                except Exception:
+                                    break
+                            await self._text_queue.put(preempt_cmd)
+                        break
+
                     loop_count += 1
                     self.is_tool_executing = True
                     tool_parts = []
                     try:
                         for fc in response.function_calls:
+                            preempt_mid = await _poll_tool_loop_preemption()
+                            if preempt_mid is not None:
+                                tool_loop_preempted = True
+                                self.kill_audio()
+                                if preempt_mid == "__STOP__":
+                                    logger.info("[TOOL PREEMPT] User issued Stop/Cancel mid-batch — aborting.")
+                                    self.notify("chat_event", {"type": "system", "content": "🛑 Active task aborted by user.", "source": "system"})
+                                    await self._speak_feedback("Stopped.")
+                                else:
+                                    logger.info(f"[TOOL PREEMPT] Mid-batch takeover by '{preempt_mid}'.")
+                                    while self._text_queue and not self._text_queue.empty():
+                                        try:
+                                            self._text_queue.get_nowait()
+                                        except Exception:
+                                            break
+                                    await self._text_queue.put(preempt_mid)
+                                break
                             fn_name = fc.name
                             fn_args = fc.args or {}
                             if fn_name not in turn_tools_used:
@@ -5965,6 +6135,8 @@ class AetherEngine:
                                 if raw_jpeg:
                                     tool_parts.append(types.Part.from_bytes(data=raw_jpeg, mime_type="image/jpeg"))
 
+                        if tool_loop_preempted:
+                            break
                         self.notify("status", {
                             "state": "thinking",
                             "message": f"{agent_name} is reasoning with tool output...",
@@ -5994,10 +6166,16 @@ class AetherEngine:
                     if blocked_by_whitelist:
                         logger.info("[WHITELIST GATE] Application blocked by whitelist. Halting tool loop to deliver verbal permission request.")
                         break
+                    if tool_loop_preempted:
+                        break
 
                 if loop_count > 0:
                     tools_ms = (time.perf_counter() - t_tools_0) * 1000
                     logger.info(f"[LATENCY] Tool Calls ({loop_count} turns): {tools_ms:.1f}ms")
+
+                if tool_loop_preempted:
+                    self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
+                    continue
 
                 # 4. Log API Safety / Finish Reasons & Extract Assistant Response Text
                 if response.candidates:
@@ -6135,34 +6313,49 @@ class AetherEngine:
                                 logger.info(f"[TEXT BARGE-IN] Interrupted with new prompt: '{typed_text}'")
                             break
 
-                        # B. Check voice utterance queue (voice kill phrase, sleep phrase, self-echo filter, or voice barge-in)
+                        # B. 2-Pipeline Voice Supervisor during Playback:
+                        #   1) Hard Stop ("Aether stop", "Stop that", "Abort", "Cancel") -> kills TTS immediately
+                        #   2) Immediate Fast-Path Trigger (macros/media/confirmations) -> fires in parallel WITHOUT interrupting TTS
+                        #   3) New Request -> queues cleanly to run the instant Aether finishes speaking
                         if self.audio and not self.audio.utterance_queue.empty():
                             raw_wav = self.audio.utterance_queue.get_nowait()
                             if raw_wav and len(raw_wav) >= 1000:
                                 try:
                                     t_int_0 = time.perf_counter()
-                                    stt_resp = await self._generate_content_resilient(
-                                        client=client,
-                                        model=stt_model,
-                                        contents=[
-                                            types.Part.from_bytes(data=raw_wav, mime_type="audio/wav"),
-                                            stt_prompt
-                                        ],
-                                        config=_build_stt_config(include_safety=False)
-                                    )
                                     int_text = ""
-                                    if stt_resp.candidates and stt_resp.candidates[0].content and stt_resp.candidates[0].content.parts:
-                                        for p in stt_resp.candidates[0].content.parts:
-                                            if getattr(p, "audio_transcription", None) and getattr(p.audio_transcription, "text", None):
-                                                int_text += p.audio_transcription.text
-                                            elif getattr(p, "text", None):
-                                                int_text += p.text
-                                    int_text = int_text.strip()
+                                    used_local_int_stt = False
+                                    if self._should_use_local_game_stt(require_ptt=False):
+                                        try:
+                                            from core.local_stt import get_local_game_stt
+                                            loc_txt, _ = await asyncio.to_thread(get_local_game_stt().transcribe_wav_bytes, raw_wav)
+                                            int_text = self._apply_active_game_stt_corrections((loc_txt or "").strip())
+                                            if int_text:
+                                                used_local_int_stt = True
+                                        except Exception:
+                                            int_text = ""
+                                    if not int_text:
+                                        stt_resp = await self._generate_content_resilient(
+                                            client=client,
+                                            model=stt_model,
+                                            contents=[
+                                                types.Part.from_bytes(data=raw_wav, mime_type="audio/wav"),
+                                                stt_prompt
+                                            ],
+                                            config=_build_stt_config(include_safety=False)
+                                        )
+                                        if stt_resp.candidates and stt_resp.candidates[0].content and stt_resp.candidates[0].content.parts:
+                                            for p in stt_resp.candidates[0].content.parts:
+                                                if getattr(p, "audio_transcription", None) and getattr(p.audio_transcription, "text", None):
+                                                    int_text += p.audio_transcription.text
+                                                elif getattr(p, "text", None):
+                                                    int_text += p.text
+                                        int_text = self._apply_active_game_stt_corrections(int_text.strip())
                                     int_ms = (time.perf_counter() - t_int_0) * 1000
-                                    logger.info(f"[INTERRUPTION STT] ({int_ms:.0f}ms): '{int_text}'")
+                                    stt_src = "LOCAL $0.00" if used_local_int_stt else "CLOUD"
+                                    logger.info(f"[INTERRUPTION STT] ({stt_src}, {int_ms:.0f}ms): '{int_text}'")
 
                                     if int_text:
-                                        # 1. Priority Stop Listening Phrase ("Aether stop listening") - always honored even over speaker bleed
+                                        # 1. Priority Stop Listening Phrase ("Aether stop listening")
                                         if self.audio and getattr(self.audio, "wake_detector", None) and self.audio.wake_detector.matches_sleep_phrase(int_text):
                                             logger.info(f"[SLEEP PHRASE] Stop listening phrase detected during playback: '{int_text}' -> Halting audio & entering Standby!")
                                             stop_playback_event.set()
@@ -6171,27 +6364,29 @@ class AetherEngine:
                                             self.audio.wake_word_enabled = True
                                             self.audio.config["wake_word_enabled"] = True
                                             self.audio.wake_detector.check_sleep_transcript(int_text)
+                                            barge_in_prompt = None
                                             playback_task.cancel()
                                             break
 
-                                        # 2. Priority Voice Playback Kill Phrase ("Aether stop") - always honored even over speaker bleed
+                                        # 2. Priority Hard Stop ("Aether stop", "Stop that", "Abort", "Cancel")
                                         elif self._is_kill_command(int_text, kill_phrase, agent_name):
-                                            logger.info(f"[KILL PHRASE] Voice kill phrase detected during playback: '{int_text}' -> Halting audio!")
+                                            logger.info(f"[KILL PHRASE] Hard stop detected during playback: '{int_text}' -> Halting audio!")
                                             stop_playback_event.set()
                                             self.on_vad_speech_detected()
                                             self.kill_audio()
+                                            barge_in_prompt = None
                                             playback_task.cancel()
                                             break
 
-                                        # 3. Speaker Self-Echo Cancellation - ignore microphone feedback of Aether's own voice
+                                        # 3. Speaker Self-Echo Cancellation
                                         elif self._is_self_echo(int_text, assistant_text, kill_phrase, agent_name):
                                             logger.info(f"[ECHO CANCELLATION] Ignored assistant self-speech feedback during playback: '{int_text}'")
 
-                                        # 4. Software Gate ("Mute microphone while speaking") - ignore non-kill speech while muted
+                                        # 4. Software Gate ("Mute microphone while speaking")
                                         elif self.audio and getattr(self.audio, "software_gate", False):
                                             logger.info(f"[SOFTWARE GATE] Ignored non-kill speech while mic muted during playback: '{int_text}'")
 
-                                        # 5. Open-Mic User Barge-In - verify user biometrics and require >=2 words
+                                        # 5. Pipeline 2 (Parallel Fast-Path Trigger) vs. Queued Request
                                         else:
                                             live_audio_cfg = self.config_getter().get("audio", {})
                                             live_bio_cfg = live_audio_cfg.get("audio", {}).get("voice_biometrics", {}) if "audio" in live_audio_cfg else live_audio_cfg.get("voice_biometrics", {})
@@ -6209,19 +6404,34 @@ class AetherEngine:
                                                     logger.info(f"[VOICE GATE] Barge-in discarded: non-user or speaker-mixed voice ({score:.3f} < {thresh:.2f})")
                                                     is_authorized = False
 
-                                            if is_authorized and len(int_text.split()) >= 2:
-                                                logger.info(f"[VOICE BARGE-IN] Spoken command detected during playback: '{int_text}'")
-                                                self.notify("chat_event", {
-                                                    "type": "user",
-                                                    "content": int_text,
-                                                    "source": "voice"
-                                                })
-                                                stop_playback_event.set()
-                                                self.on_vad_speech_detected()
-                                                self.kill_audio()
-                                                playback_task.cancel()
-                                                barge_in_prompt = int_text
-                                                break
+                                            if is_authorized:
+                                                # 5a. Try Parallel Fast-Path Pipeline (fires macro/media/replay WITHOUT stopping TTS!)
+                                                fired_parallel = False
+                                                if hasattr(self, "game_engine") and self.game_engine:
+                                                    p_intercept = await self.game_engine.intercept_voice_turn_async(int_text, agent_name=agent_name)
+                                                    if p_intercept.handled and (
+                                                        p_intercept.action_type in ("fast_path_macro", "confirmation_level_toggle", "replay_capture")
+                                                        or p_intercept.action_type.startswith("media_")
+                                                    ):
+                                                        fired_parallel = True
+                                                        if p_intercept.action_type.startswith("media_") and hasattr(self, "media_service") and self.media_service:
+                                                            m_act = p_intercept.action_type.split("_")[1]
+                                                            if m_act != "query":
+                                                                await self.media_service.execute_transport_command(m_act, fallback_to_media_key=True)
+                                                        elif p_intercept.action_type == "replay_capture" and hasattr(self, "replay_service"):
+                                                            await self.replay_service.trigger_clip()
+                                                        logger.info(f"[PARALLEL PIPELINE] Executed '{int_text}' ({p_intercept.action_type}) without interrupting TTS!")
+                                                        if p_intercept.user_message:
+                                                            self.notify("chat_event", {"type": "system", "content": p_intercept.user_message, "source": "system"})
+                                                # 5b. Non-fast-path request -> queue cleanly to run right after current speech finishes
+                                                if not fired_parallel and (is_ptt_barge or len(int_text.split()) >= 2):
+                                                    logger.info(f"[VOICE QUEUED] Queued '{int_text}' to run after current speech finishes.")
+                                                    self.notify("chat_event", {
+                                                        "type": "user",
+                                                        "content": int_text,
+                                                        "source": "voice"
+                                                    })
+                                                    barge_in_prompt = int_text
                                 except Exception as int_err:
                                     logger.warning(f"[INTERRUPTION STT ERROR] {int_err}")
 
@@ -6342,7 +6552,7 @@ class AetherEngine:
                     self.last_user_turn_time = time.perf_counter()
                     if not (self.audio and getattr(self.audio, "_is_in_speech", False)):
                         if self.audio and getattr(self.audio, "wake_detector", None) and self.audio.wake_word_enabled and self.audio.wake_detector.state == AudioGateState.IDLE_LISTENING:
-                            self.notify("status", {"state": "standby", "message": f"Standby — Say '{self.audio.wake_detector.wake_phrase}' to wake {agent_name}."})
+                            self.notify("status", {"state": "standby", "message": self._format_standby_status_message(agent_name)})
                         else:
                             self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
 
@@ -6807,6 +7017,41 @@ class AetherEngine:
 
         return declarations
 
+    def _resolve_dynamic_thinking_budget(self, prompt_text: str = "") -> Tuple[str, int]:
+        """
+        Dynamic Thinking Flex (LOW -> MEDIUM -> HIGH) for Game Mode voice turns.
+        - Routine turns default to LOW (128 tokens) for crisp 1.5-3s cockpit latency.
+        - Pushes up to MEDIUM (512) on analytical queries or a user pushback/double-down.
+        - Escalates to HIGH (1536) on a 2nd consecutive pushback or explicit deep-analysis cue.
+        - Decays cleanly back to LOW on the next routine turn or after >90s idle.
+        """
+        tiers = (("low", 128), ("medium", 512), ("high", 1536))
+        now = time.time()
+        cur_tier = int(getattr(self, "_game_thinking_flex_tier", 0) or 0)
+        last_ts = float(getattr(self, "_game_thinking_flex_ts", 0.0) or 0.0)
+        if (now - last_ts) > 90.0:
+            cur_tier = 0
+
+        low = str(prompt_text or "").strip().lower()
+        new_tier = 0
+        if re.search(r"\b(think carefully|full analysis|step by step|deep dive|deep analysis|comprehensive breakdown)\b", low):
+            new_tier = 2
+        elif re.search(r"\b(no,?\s*i meant|actually|are you sure|double check|dig deeper|explain more|check again|think harder|that'?s not right|try again|more detail|elaborate)\b", low):
+            new_tier = min(2, cur_tier + 1)
+        elif re.search(r"\b(compare|optimize|calculate|pros and cons|best loadout|best build|break down|strategy|worth buying)\b", low):
+            new_tier = max(1, cur_tier)
+        else:
+            new_tier = 0
+
+        self._game_thinking_flex_tier = new_tier
+        self._game_thinking_flex_ts = now
+        tier_name, budget = tiers[new_tier]
+        if new_tier > 0:
+            logger.info(f"[THINKING FLEX] tier={tier_name} budget={budget}")
+        else:
+            logger.debug(f"[THINKING FLEX] tier={tier_name} budget={budget}")
+        return tier_name, budget
+
     def _execute_turn_modular(self, user_prompt: str, temperature: Optional[float] = None) -> types.GenerateContentConfig:
         """
         Builds per-turn GenerateContentConfig using dynamically filtered tool declarations
@@ -6864,6 +7109,16 @@ class AetherEngine:
             turn_sys_inst = self._build_system_instruction()
 
         from core.model_discovery import build_thinking_config
+        game_mode_on = bool(
+            econ_active
+            or (getattr(self, "game_engine", None) and self.game_engine.is_game_mode_active())
+            or (getattr(self, "game_mgr", None) and self.game_mgr.is_game_mode_active())
+        )
+        turn_thinking_level: Optional[str] = None
+        turn_thinking_budget = tier1_thinking_budget
+        if game_mode_on:
+            turn_thinking_level, turn_thinking_budget = self._resolve_dynamic_thinking_budget(user_prompt)
+
         # 2. Build GenerationConfig with filtered tool set
         config = types.GenerateContentConfig(
             tools=[
@@ -6879,7 +7134,8 @@ class AetherEngine:
             temperature=temperature,
             thinking_config=build_thinking_config(
                 active_primary,
-                thinking_budget=tier1_thinking_budget,
+                thinking_level=turn_thinking_level,
+                thinking_budget=turn_thinking_budget,
             )
         )
 
@@ -7489,10 +7745,11 @@ class AetherEngine:
                         chunks.append(cur)
                     return chunks or [s]
 
-                tts_chunks = _split_tts_chunks(text, max_chars=600)
+                tts_chunks = _split_tts_chunks(text, max_chars=750)
 
                 async def _run_live_tts_turn(active_ctx, active_session) -> bool:
                     audio_received = False
+                    extra_ctxs: List[Any] = []
                     try:
                         for chunk_idx, chunk_txt in enumerate(tts_chunks):
                             if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
@@ -7500,25 +7757,36 @@ class AetherEngine:
                             if not self._text_queue.empty():
                                 self.kill_audio()
                                 break
-                            if chunk_idx == 0 and len(tts_chunks) == 1:
-                                await active_session.send_realtime_input(text=chunk_txt)
-                            elif hasattr(active_session, "send_client_content"):
-                                await active_session.send_client_content(
+                            chunk_session = active_session
+                            if chunk_idx >= 1:
+                                c_ctx = client.aio.live.connect(model=live_model, config=config)
+                                chunk_session = await c_ctx.__aenter__()
+                                extra_ctxs.append(c_ctx)
+                            if hasattr(chunk_session, "send_client_content"):
+                                await chunk_session.send_client_content(
                                     turns=types.Content(role="user", parts=[types.Part(text=chunk_txt)]),
                                     turn_complete=True,
                                 )
                             else:
-                                await active_session.send_realtime_input(text=chunk_txt)
-                            recv_iter = active_session.receive().__aiter__()
+                                await chunk_session.send_realtime_input(text=chunk_txt)
+                            recv_iter = chunk_session.receive().__aiter__()
+                            chunk_audio_received = False
                             while True:
+                                # Allow up to 8s for first audio packet; once audio has flowed, advance cleanly after 2.5s idle
+                                wait_s = 2.5 if chunk_audio_received else 8.0
                                 try:
-                                    response = await asyncio.wait_for(recv_iter.__anext__(), timeout=8.0)
+                                    response = await asyncio.wait_for(recv_iter.__anext__(), timeout=wait_s)
                                 except StopAsyncIteration:
                                     break
                                 except asyncio.TimeoutError:
-                                    logger.warning(
-                                        f"[GEMINI LIVE TTS] Chunk {chunk_idx + 1}/{len(tts_chunks)} receive timed out after 8.0s; advancing."
-                                    )
+                                    if chunk_audio_received:
+                                        logger.debug(
+                                            f"[GEMINI LIVE TTS] Chunk {chunk_idx + 1}/{len(tts_chunks)} stream settled after {wait_s}s idle; advancing."
+                                        )
+                                    else:
+                                        logger.warning(
+                                            f"[GEMINI LIVE TTS] Chunk {chunk_idx + 1}/{len(tts_chunks)} produced no audio after {wait_s}s; retrying/advancing."
+                                        )
                                     break
                                 if not self.is_running or self._kill_playback_flag or (stop_event and stop_event.is_set()):
                                     break
@@ -7531,12 +7799,18 @@ class AetherEngine:
                                         inline_data = getattr(part, "inline_data", None)
                                         if inline_data and inline_data.data:
                                             audio_received = True
+                                            chunk_audio_received = True
                                             if not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                                                 _emit_scaled_chunk(inline_data.data)
                                 if sc and sc.turn_complete:
                                     break
                         _flush_scaled_audio()
                     finally:
+                        for c_ctx in extra_ctxs:
+                            try:
+                                await c_ctx.__aexit__(None, None, None)
+                            except Exception:
+                                pass
                         if active_ctx is not None:
                             try:
                                 await active_ctx.__aexit__(None, None, None)
@@ -7549,7 +7823,12 @@ class AetherEngine:
                         ctx = client.aio.live.connect(model=live_model, config=config)
                         session = await ctx.__aenter__()
                     try:
-                        await _run_live_tts_turn(ctx, session)
+                        got_audio = await _run_live_tts_turn(ctx, session)
+                        if not got_audio and self.is_running and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+                            logger.warning("[GEMINI LIVE TTS] Session returned no audio; retrying once on fresh WebSocket...")
+                            fresh_ctx = client.aio.live.connect(model=live_model, config=config)
+                            fresh_session = await fresh_ctx.__aenter__()
+                            await _run_live_tts_turn(fresh_ctx, fresh_session)
                     except Exception as prewarm_err:
                         if used_prewarmed and self.is_running and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                             logger.debug(f"[GEMINI LIVE TTS] Pre-warmed session expired ({prewarm_err}); reconnecting fresh...")
@@ -7925,6 +8204,8 @@ class AetherEngine:
             cli = client or getattr(self, "client", None) or getattr(self, "genai_client", None)
 
             def _on_chunk(c: bytes):
+                if self._kill_playback_flag:
+                    return
                 if c and self.audio and self.is_running:
                     self.audio.write_output_chunk(c)
 
@@ -7937,9 +8218,9 @@ class AetherEngine:
                 voice_accent=v_accent,
                 voice_speed=v_speed
             )
-            if self.audio:
+            if self.audio and not self._kill_playback_flag:
                 self.audio.flush_output()
-                while not self.audio.is_output_empty() and self.is_running:
+                while not self.audio.is_output_empty() and self.is_running and not self._kill_playback_flag:
                     await asyncio.sleep(0.04)
         except Exception as e:
             logger.debug(f"[SPEAK_FEEDBACK] Feedback TTS error: {e}")
@@ -8591,6 +8872,8 @@ class AetherEngine:
                 transcript, stt_ms = await asyncio.to_thread(loc_engine.transcribe_wav_bytes, wav_bytes)
                 loc_kind = loc_engine.model_info.get("model_kind") or "local_stt"
                 transcript = (transcript or "").strip()
+                if transcript:
+                    transcript = self._apply_active_game_stt_corrections(transcript)
                 logger.info(f"[LOCAL GAME PTT] {loc_kind} CPU ({stt_ms:.1f}ms, $0.00): '{transcript}'")
                 if not transcript:
                     from core.local_stt import LocalGameSTT
@@ -8753,7 +9036,7 @@ class AetherEngine:
                 if self.config_getter().get("audio", {}).get("mode", "always_on") == "ptt":
                     self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
                 else:
-                    self.notify("status", {"state": "standby", "message": f"Standby — Say '{wake_phrase}' to wake {agent_name}."})
+                    self.notify("status", {"state": "standby", "message": self._format_standby_status_message(agent_name, wake_phrase)})
                 self.notify("chat_event", {
                     "type": "system",
                     "content": f"Ready in On-Demand mode ({model_id}, Voice: {voice_name}{accent_info}). {agent_name} is in Standby."

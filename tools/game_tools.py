@@ -116,7 +116,18 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             or getattr(dispatcher, "genai_client", None)
         )
         model_endpoint = _resolve_tier2_game_model(engine)
-        return game_manager.trigger_action(phrase, vision_client=client, model_endpoint=model_endpoint)
+        res = game_manager.trigger_action(phrase, vision_client=client, model_endpoint=model_endpoint)
+        if (
+            isinstance(res, dict)
+            and res.get("status") == "executed"
+            and active_id
+            and hasattr(game_manager, "maybe_auto_learn_from_last_utterance")
+        ):
+            try:
+                game_manager.maybe_auto_learn_from_last_utterance(active_id, resolved_target=phrase)
+            except Exception:
+                pass
+        return res
 
     @dispatcher.register(
         name="toggle_game_mode",
@@ -144,6 +155,9 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             "Queries live in-game databases, news feeds, and APIs for commodities, market buy/sell stations, "
             "station-to-station profitable trade routes (category='trade'), prices, outfitting/gear, station/NPC services, "
             "navigation/routes, crafting, lore, or live in-game news bulletins near the player's current telemetry location. "
+            "When the player is docked and asks 'anything we should load up before we head there?', 'what can we buy here and sell there?', "
+            "or 'any profitable cargo for our next stop?', immediately call with category='trade' using the current docked station as origin "
+            "and the plotted route destination (or the destination discussed in the last 1-2 turns) as destination. "
             "Always call this tool directly instead of telling the player to check an external website."
         ),
         parameters={
@@ -172,12 +186,41 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                 "location": {
                     "type": "string",
                     "description": "Reference star system or destination system/zone (defaults to player's current telemetry location if omitted)."
+                },
+                "origin_station": {
+                    "type": "string",
+                    "description": "For category='trade': optional origin station/port name (auto-filled from current docked station telemetry if omitted)."
+                },
+                "origin_system": {
+                    "type": "string",
+                    "description": "For category='trade': optional origin star system/sector (auto-filled from live telemetry if omitted)."
+                },
+                "destination_station": {
+                    "type": "string",
+                    "description": "For category='trade': exact destination port/settlement name where you will SELL (e.g. \"Chios' Folly\")."
+                },
+                "destination_system": {
+                    "type": "string",
+                    "description": "For category='trade': destination star system/sector name (e.g. '30 Serpentis')."
+                },
+                "cargo_tons": {
+                    "type": "integer",
+                    "description": "For category='trade': optional available cargo space in tons (auto-calculated from live telemetry if omitted)."
                 }
             },
             "required": []
         }
     )
-    def query_game_intel(query: str = "", category: str = "market", location: Optional[str] = None) -> dict:
+    def query_game_intel(
+        query: str = "",
+        category: str = "market",
+        location: Optional[str] = None,
+        origin_station: str = "",
+        origin_system: str = "",
+        destination_station: str = "",
+        destination_system: str = "",
+        cargo_tons: Optional[int] = None,
+    ) -> dict:
         query = str(query or "").strip()
         active_id = game_manager.data.get("active_profile", "") if game_manager else ""
         profile = game_manager.get_active_profile() if game_manager else {}
@@ -264,9 +307,25 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                 query=query,
                 location=ref_location or "",
                 telemetry_state=telemetry_state,
+                origin_station=origin_station or "",
+                origin_system=origin_system or "",
+                destination_station=destination_station or "",
+                destination_system=destination_system or "",
+                cargo_tons=cargo_tons,
             )
+            # Record any discovered Port/Settlement -> Sector mappings in typed session memory
+            if game_manager and hasattr(game_manager, "record_session_location") and isinstance(live_res.get("results"), list):
+                for row in live_res["results"][:8]:
+                    if isinstance(row, dict):
+                        st_name = str(row.get("station") or row.get("name") or "").strip()
+                        sys_name = str(row.get("system") or row.get("system_name") or "").strip()
+                        st_type = str(row.get("station_type") or row.get("type") or "Port/Settlement").strip()
+                        if st_name and sys_name:
+                            game_manager.record_session_location(st_name, st_type, sys_name)
+            # Never fall back to stale web search for live trade math (prevents hallucinated losing trades)
+            allow_web_fb = False if cat_norm == "trade" else bool(ep_spec.get("fallback_to_web_search", True))
             if live_res.get("status") == "success" and (
-                live_res.get("count", 0) > 0 or not ep_spec.get("fallback_to_web_search", True)
+                live_res.get("count", 0) > 0 or not allow_web_fb
             ):
                 return {
                     "status": "success",
@@ -279,6 +338,14 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                     "count": live_res.get("count", 0),
                     "results": live_res.get("results", []),
                     "intel": live_res.get("intel", ""),
+                }
+            if cat_norm == "trade":
+                return {
+                    "status": "error",
+                    "game": game_title,
+                    "category": cat_norm,
+                    "source": live_res.get("source"),
+                    "error": live_res.get("error") or "Could not verify live EDDN market prices for both stations. Do not guess trade prices.",
                 }
 
         if not ref_location:
@@ -779,6 +846,23 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             return raw_name, None
 
         candidates: List[Dict[str, Any]] = []
+        # 0) Include typed in-session locations captured from intel/telemetry (Port/Settlement/Carrier -> Sector)
+        if game_manager and hasattr(game_manager, "get_session_locations"):
+            try:
+                for loc_item in game_manager.get_session_locations():
+                    if isinstance(loc_item, dict) and loc_item.get("name") and loc_item.get("sector"):
+                        candidates.append({
+                            "id": loc_item["name"],
+                            "name": loc_item["name"],
+                            "kind": loc_item.get("kind", "Port/Settlement"),
+                            "callsign": "",
+                            "system": loc_item["sector"],
+                            "aliases": [],
+                            "updated_at": float(loc_item.get("updated_at") or 0.0),
+                            "_priority": 2,
+                        })
+            except Exception:
+                pass
         # Gather saved known_pois first (manual/voice overrides beat stale telemetry on tie or newer timestamp)
         if isinstance(profile, dict) and isinstance(profile.get("known_pois"), dict):
             for pid, pinfo in profile["known_pois"].items():
@@ -789,6 +873,7 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                         "callsign": pinfo.get("callsign", ""),
                         "system": pinfo.get("system") or pinfo.get("location"),
                         "aliases": pinfo.get("aliases") or [],
+                        "notes": str(pinfo.get("notes") or "").strip(),
                         "updated_at": float(pinfo.get("updated_at") or 0.0),
                         "_priority": 1,
                     })
@@ -826,6 +911,7 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             call_low = str(c.get("callsign") or "").strip().lower()
             id_low = str(c.get("id") or "").strip().lower().replace("_", " ")
             aliases_low = [str(a).strip().lower() for a in (c.get("aliases") or []) if str(a).strip()]
+            notes_low = str(c.get("notes") or "").strip().lower()
             tokens = [t for t in ([name_low, call_low, id_low] + aliases_low) if t]
 
             # Specific unique match (by exact site name, callsign, or numbered alias like "construction site #2")
@@ -838,6 +924,20 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             elif any(q == t or (len(q) >= 4 and (q in t or t in q)) for t in tokens):
                 seen_keys.add(dedup_key)
                 fuzzy_matches.append(c)
+            elif notes_low:
+                # Match descriptive queries like "our CMM Composites station" against saved POI notes/aliases
+                _stop = {
+                    "the", "our", "my", "this", "that", "for", "from", "back", "with",
+                    "station", "base", "place", "location", "system", "sector", "region",
+                    "port", "settlement", "outpost", "planet", "site", "poi", "spot", "hub",
+                }
+                q_words = [w for w in re.findall(r"[a-z0-9]{3,}", q) if w not in _stop]
+                haystack = " ".join([name_low, notes_low] + aliases_low)
+                if (len(q) >= 4 and (q in notes_low or notes_low in q)) or (
+                    q_words and all(w in haystack for w in q_words)
+                ):
+                    seen_keys.add(dedup_key)
+                    fuzzy_matches.append(c)
 
         if len(exact_matches) == 1:
             c = exact_matches[0]
@@ -858,7 +958,30 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                 for idx, c in enumerate(all_hits, 1)
             ]
 
-        # Fallback: scan recent copilot_log entries for matching POI name + recorded parent system
+        # Fallback 1: Phonetic / fuzzy SequenceMatcher match against known Ports/Settlements/POIs
+        # (catches STT spellings like "Cheers Follies" -> "Chios' Folly" -> Sector "30 Serpentis")
+        if len(q) >= 4 and candidates:
+            from difflib import SequenceMatcher
+            q_norm = re.sub(r"[^a-z0-9\s]+", "", q).strip()
+            best_score = 0.0
+            best_cand = None
+            for c in candidates:
+                sys_target = str(c.get("system") or "").strip()
+                if not sys_target or sys_target.lower() == "unknown":
+                    continue
+                cname = re.sub(r"[^a-z0-9\s]+", "", str(c.get("name") or "").lower()).strip()
+                if not cname:
+                    continue
+                score = SequenceMatcher(None, q_norm, cname).ratio()
+                if q_norm and cname and q_norm[0] == cname[0]:
+                    score += 0.05
+                if score > best_score:
+                    best_score = score
+                    best_cand = c
+            if best_cand is not None and best_score >= 0.65:
+                return str(best_cand.get("system") or "").strip(), str(best_cand.get("name") or raw_name)
+
+        # Fallback 2: scan recent copilot_log entries for matching POI name + recorded parent system
         if isinstance(profile, dict) and isinstance(profile.get("copilot_log"), list):
             for entry in reversed(profile["copilot_log"][-120:]):
                 if not isinstance(entry, dict):
@@ -920,6 +1043,30 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             res["resolved_from_poi"] = matched_poi
             res["resolved_system"] = resolved_dest
             res["message"] = f"Resolved '{matched_poi}' -> '{resolved_dest}'. " + str(res.get("message") or "")
+        # Emit RoutePlotted trigger when plotting a route while docked (covers single-jump routes where NavRoute.json may not update)
+        try:
+            tel = getattr(nav, "telemetry_adapter", None)
+            st = (tel.get_state() or {}) if (tel is not None and hasattr(tel, "get_state")) else {}
+            trig_mgr = getattr(engine, "game_trigger_manager", None) if engine else None
+            if (
+                isinstance(res, dict)
+                and res.get("status") in ("success", "verified_done", "routed")
+                and st.get("docked")
+                and trig_mgr is not None
+                and hasattr(trig_mgr, "evaluate_event")
+            ):
+                trig_mgr.evaluate_event(
+                    nav_gid or active_id,
+                    "RoutePlotted",
+                    {
+                        "event": "RoutePlotted",
+                        "destination_system": str(resolved_dest or "").strip(),
+                        "destination_station": str(matched_poi or "").strip() if isinstance(matched_poi, str) else "",
+                    },
+                    st,
+                )
+        except Exception:
+            pass
         return res
 
     @dispatcher.register(
@@ -958,54 +1105,117 @@ def register_game_tools(dispatcher, game_manager, engine=None):
     @dispatcher.register(
         name="remember_game_poi",
         description=(
-            "Saves or updates a remembered Point of Interest, home base, mobile asset, or landmark "
-            "and its parent routable map system/region in the active game profile (e.g. 'update the carrier location to X', "
-            "'remember my home base is in Y'). Updates matching existing POIs in-place and overrides stale telemetry."
+            "Saves or updates a remembered Point of Interest, station, home base, mobile asset, or landmark "
+            "and its parent routable map system/region in the active game profile (e.g. 'remember this location', "
+            "'save this station for CMM composites', 'update the carrier location to X', 'remember my home base is in Y'). "
+            "If name or location is omitted, automatically pulls the player's exact current station/landmark and "
+            "system/region from live telemetry. Updates matching existing POIs in-place and overrides stale telemetry."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "name": {
                     "type": "string",
-                    "description": "Name or alias of the POI, base, or asset (e.g. 'Lone Wolf', 'carrier', 'Home Base')."
+                    "description": "Optional name or alias of the POI, station, base, or asset. Omit to auto-fill from current live telemetry."
                 },
                 "location": {
                     "type": "string",
-                    "description": "Parent routable map system, sector, or region name."
+                    "description": "Optional parent routable map system, sector, or region name. Omit to auto-fill from current live telemetry."
                 },
                 "aliases": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Optional alternate nicknames or callsigns for this POI."
+                    "description": "Optional alternate nicknames, callsigns, or short tags for this POI (e.g. ['CMM station'])."
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Optional short note about why this location matters (e.g. 'CMM Composites source', 'Frequent trade stop')."
                 }
             },
-            "required": ["name", "location"]
+            "required": []
         }
     )
-    def remember_game_poi(name: str, location: str, aliases: Optional[list] = None) -> dict:
+    def remember_game_poi(
+        name: str = "",
+        location: str = "",
+        aliases: Optional[list] = None,
+        notes: Optional[str] = None,
+    ) -> dict:
         if not game_manager:
             return {"status": "error", "message": "Game manager unavailable."}
         active_id = game_manager.data.get("active_profile", "")
         if not active_id or not game_manager.get_profile(active_id):
             return {"status": "error", "message": "No active game profile selected."}
+
+        clean_name = str(name or "").strip()
+        clean_loc = str(location or "").strip()
+        if (not clean_name or not clean_loc) and hasattr(game_manager, "get_current_telemetry_location"):
+            tel_landmark, tel_system = game_manager.get_current_telemetry_location(active_id)
+            if not clean_name and tel_landmark:
+                clean_name = tel_landmark
+            if not clean_loc and tel_system:
+                clean_loc = tel_system
+        if not clean_name and clean_loc:
+            clean_name = clean_loc
+        if not clean_name or not clean_loc:
+            return {
+                "status": "error",
+                "message": "Could not determine current location from live telemetry. Please specify the POI name and system/region.",
+            }
+
         res = game_manager.save_poi(
             game_id=active_id,
-            name=name,
-            location=location,
+            name=clean_name,
+            location=clean_loc,
             aliases=aliases,
             source="voice",
+            notes=notes,
         )
         if not res.get("success"):
             return {"status": "error", "message": res.get("error") or "Failed to save POI."}
         saved = res.get("poi") or {}
-        saved_name = saved.get("name") or name
-        saved_loc = saved.get("system") or location
+        saved_name = saved.get("name") or clean_name
+        saved_loc = saved.get("system") or clean_loc
+        saved_notes = str(saved.get("notes") or "").strip()
+        note_suffix = f" ({saved_notes})" if saved_notes else ""
         return {
             "status": "success",
             "poi": saved_name,
             "location": saved_loc,
-            "message": f"Updated '{saved_name}' location to '{saved_loc}'.",
+            "notes": saved_notes,
+            "message": f"Saved '{saved_name}' in '{saved_loc}'{note_suffix}.",
         }
+
+    @dispatcher.register(
+        name="query_player_profile",
+        description=(
+            "Queries the player's full, untruncated local game profile index (auto-indexed from local saves/journals, 0ms, $0.00). "
+            "Use whenever the player asks about their own fleet/ships/vehicles ('Where is my Python?'), "
+            "materials/inventory ('How much Arsenic do I have?'), engineers/crafters ('Is Felicity Farseer Grade 5?'), "
+            "stored modules, active loadout/engineering, carrier, ranks, or reputation."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string",
+                    "description": "Category to query: 'fleet' (or 'ships'), 'materials', 'engineers', 'loadout', 'stored_modules', 'carrier', 'reputation', 'overview', or 'all'."
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional search filter (e.g. 'Python', 'Arsenic', 'Farseer', 'FSD', 'Robigo'). Leave empty to list the category."
+                }
+            },
+            "required": ["category"]
+        }
+    )
+    def query_player_profile(category: str = "overview", query: str = "") -> dict:
+        if not game_manager or not hasattr(game_manager, "query_local_player_profile"):
+            return {"status": "error", "message": "Local profile index unavailable."}
+        active_id = game_manager.data.get("active_profile", "")
+        if not active_id:
+            return {"status": "error", "message": "No active game profile selected."}
+        return game_manager.query_local_player_profile(active_id, category=category, query=query)
 
     @dispatcher.register(
         name="assist_game_navigation",
@@ -1246,6 +1456,16 @@ def register_game_tools(dispatcher, game_manager, engine=None):
                 time.sleep(0.4)
                 stop_res = game_manager.trigger_action("all stop")
                 res["autodock_zero_throttle"] = stop_res.get("status") if isinstance(stop_res, dict) else "triggered"
+            except Exception:
+                pass
+        if (
+            isinstance(res, dict)
+            and res.get("status") == "verified_done"
+            and active_id
+            and hasattr(game_manager, "maybe_auto_learn_from_last_utterance")
+        ):
+            try:
+                game_manager.maybe_auto_learn_from_last_utterance(active_id, resolved_target=goal)
             except Exception:
                 pass
         return res
@@ -1612,6 +1832,259 @@ def register_game_tools(dispatcher, game_manager, engine=None):
             return {"status": "error", "triggers": []}
         return {"status": "success", "triggers": game_manager.get_triggers(active_id)}
 
+    def _sync_ed_plotter_telemetry():
+        from core.ed_plotter import is_elite_dangerous_game
+        if not game_manager:
+            return None, "Game manager unavailable."
+        active_id = game_manager.data.get("active_profile", "")
+        prof = game_manager.get_profile(active_id) if active_id else None
+        if not active_id or not is_elite_dangerous_game(active_id, prof):
+            return None, "Spansh plotter tools are only available when Elite Dangerous is the active game."
+        plotter = getattr(game_manager, "ed_plotter", None)
+        if plotter is None:
+            return None, "Elite Dangerous plotter is not initialized."
+        adapter = getattr(game_manager, "active_telemetry_adapter", None) or getattr(game_manager, "ed_watcher", None)
+        if adapter and hasattr(adapter, "get_state"):
+            try:
+                plotter.sync_telemetry_from_state(adapter.get_state())
+            except Exception:
+                pass
+        return plotter, ""
+
+    @dispatcher.register(
+        name="plot_neutron_route",
+        description=(
+            "Plots an Elite Dangerous Neutron Superhighway route via Spansh using your ship's live "
+            "StarSystem (or StarPos Nearest fallback) and MaxJumpRange, populating the Plotter tab."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "destination": {
+                    "type": "string",
+                    "description": "Destination star system name (e.g. 'Colonia', 'Sagittarius A*').",
+                },
+                "source": {
+                    "type": "string",
+                    "description": "Optional starting star system (auto-filled from live telemetry if omitted).",
+                },
+                "jump_range": {
+                    "type": "number",
+                    "description": "Optional ship jump range in LY (auto-filled from Loadout telemetry if omitted).",
+                },
+                "efficiency": {
+                    "type": "integer",
+                    "description": "Routing efficiency percentage 1-100 (default 60).",
+                },
+            },
+            "required": ["destination"],
+        },
+    )
+    def plot_neutron_route(
+        destination: str,
+        source: str = "",
+        jump_range: float = 0.0,
+        efficiency: int = 60,
+    ) -> dict:
+        plotter, err = _sync_ed_plotter_telemetry()
+        if err:
+            return {"status": "error", "message": err}
+        res = plotter.plot_neutron_route(
+            destination=destination,
+            source=source or None,
+            jump_range=(float(jump_range) if jump_range and float(jump_range) > 0 else None),
+            efficiency=int(efficiency or 60),
+            set_active=True,
+        )
+        if not res.get("success"):
+            return {"status": "error", "message": res.get("error") or "Neutron route plotting failed."}
+        return {
+            "status": "success",
+            "route_type": "neutron",
+            "start_system": res.get("start_system"),
+            "destination_system": res.get("destination_system"),
+            "total_hops": res.get("total_hops"),
+            "total_jumps": res.get("total_jumps"),
+            "remaining_ly": res.get("remaining_ly"),
+            "next_hop": res.get("next_hop"),
+            "clipboard_copied": res.get("clipboard_copied"),
+            "message": (
+                f"Plotted Neutron Superhighway from {res.get('start_system')} to {res.get('destination_system')} "
+                f"({res.get('total_jumps')} jumps, {res.get('remaining_ly')} LY). "
+                f"Next hop '{res.get('next_hop')}' copied to clipboard."
+            ),
+        }
+
+    @dispatcher.register(
+        name="plot_cargo_vector",
+        description=(
+            "Plots an Elite Dangerous multi-hop Cargo Vector trade route via Spansh using your ship's live "
+            "location, jump range, cargo capacity, and landing pad size, populating the Plotter tab."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "max_hops": {
+                    "type": "integer",
+                    "description": "Maximum trade hops to plan (default 5).",
+                },
+                "source_system": {
+                    "type": "string",
+                    "description": "Optional starting star system (auto-filled from live telemetry if omitted).",
+                },
+                "source_station": {
+                    "type": "string",
+                    "description": "Optional starting station name.",
+                },
+                "facility_filter": {
+                    "type": "string",
+                    "description": "Optional filter: 'ports_only', 'ports_and_settlements', or 'settlements_only'.",
+                },
+                "max_ls": {
+                    "type": "integer",
+                    "description": "Maximum supercruise distance in Ls from star (default 5000).",
+                },
+                "starting_capital": {
+                    "type": "integer",
+                    "description": "Optional trading capital in Credits (auto-filled from telemetry if omitted).",
+                },
+                "allow_loop": {
+                    "type": "boolean",
+                    "description": "Whether to loop back to the starting system (default false).",
+                },
+            },
+            "required": [],
+        },
+    )
+    def plot_cargo_vector(
+        max_hops: int = 5,
+        source_system: str = "",
+        source_station: str = "",
+        facility_filter: str = "",
+        max_ls: int = 5000,
+        starting_capital: int = 0,
+        allow_loop: bool = False,
+    ) -> dict:
+        plotter, err = _sync_ed_plotter_telemetry()
+        if err:
+            return {"status": "error", "message": err}
+        res = plotter.plot_cargo_vector(
+            source_system=source_system or None,
+            source_station=source_station or None,
+            max_hops=int(max_hops or 5),
+            facility_filter=facility_filter or None,
+            max_ls=int(max_ls or 5000),
+            starting_capital=(int(starting_capital) if starting_capital and int(starting_capital) > 0 else None),
+            allow_loop=bool(allow_loop),
+            set_active=True,
+        )
+        if not res.get("success"):
+            return {"status": "error", "message": res.get("error") or "Cargo Vector plotting failed."}
+        return {
+            "status": "success",
+            "route_type": "cargo",
+            "start_system": res.get("start_system"),
+            "start_station": res.get("start_station"),
+            "destination_system": res.get("destination_system"),
+            "destination_station": res.get("destination_station"),
+            "total_hops": res.get("total_hops"),
+            "est_total_profit": res.get("est_total_profit"),
+            "facility_filter": res.get("facility_filter"),
+            "next_hop": res.get("next_hop"),
+            "clipboard_copied": res.get("clipboard_copied"),
+            "message": (
+                f"Plotted Cargo Vector ({res.get('total_hops')} stops, est. profit {int(res.get('est_total_profit') or 0):,} Cr). "
+                f"Next hop '{res.get('next_hop')}' copied to clipboard."
+            ),
+        }
+
+    @dispatcher.register(
+        name="plot_xeno_survey",
+        description=(
+            "Plots an Elite Dangerous Xeno-Survey (Spansh Expressway to Exomastery) biological survey route "
+            "using live ship jump range and location, populating the Plotter tab."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "destination": {
+                    "type": "string",
+                    "description": "Optional ending star system (leave empty for an open-ended survey).",
+                },
+                "source": {
+                    "type": "string",
+                    "description": "Optional starting star system (auto-filled from live telemetry if omitted).",
+                },
+                "radius": {
+                    "type": "number",
+                    "description": "Search corridor radius in LY (default 50).",
+                },
+                "max_systems": {
+                    "type": "integer",
+                    "description": "Maximum number of systems to include (default 25).",
+                },
+                "high_payout_only": {
+                    "type": "boolean",
+                    "description": "Filter out low-value biologicals below threshold (default true).",
+                },
+                "min_payout_cr": {
+                    "type": "integer",
+                    "description": "Minimum payout threshold in Credits when high_payout_only is true (default 7000000).",
+                },
+                "max_ls": {
+                    "type": "integer",
+                    "description": "Maximum supercruise distance in Ls from star (default 5000).",
+                },
+                "allow_loop": {
+                    "type": "boolean",
+                    "description": "Whether to loop back to the starting system (default false).",
+                },
+            },
+            "required": [],
+        },
+    )
+    def plot_xeno_survey(
+        destination: str = "",
+        source: str = "",
+        radius: float = 50.0,
+        max_systems: int = 25,
+        high_payout_only: bool = True,
+        min_payout_cr: int = 7000000,
+        max_ls: int = 5000,
+        allow_loop: bool = False,
+    ) -> dict:
+        plotter, err = _sync_ed_plotter_telemetry()
+        if err:
+            return {"status": "error", "message": err}
+        res = plotter.plot_xeno_survey(
+            source_system=source or None,
+            destination_system=destination,
+            radius=float(radius or 50.0),
+            max_systems=int(max_systems or 25),
+            max_ls=int(max_ls or 5000),
+            high_payout_only=bool(high_payout_only),
+            min_payout_cr=int(min_payout_cr or 7000000),
+            allow_loop=bool(allow_loop),
+            set_active=True,
+        )
+        if not res.get("success"):
+            return {"status": "error", "message": res.get("error") or "Xeno-Survey plotting failed."}
+        return {
+            "status": "success",
+            "route_type": "xeno",
+            "start_system": res.get("start_system"),
+            "destination_system": res.get("destination_system"),
+            "total_hops": res.get("total_hops"),
+            "est_survey_value": res.get("est_survey_value"),
+            "high_payout_only": res.get("high_payout_only"),
+            "next_hop": res.get("next_hop"),
+            "clipboard_copied": res.get("clipboard_copied"),
+            "message": (
+                f"Plotted Xeno-Survey ({res.get('total_hops')} bio stops, est. value {int(res.get('est_survey_value') or 0):,} Cr). "
+                f"Next hop '{res.get('next_hop')}' copied to clipboard."
+            ),
+        }
+
     return {
         "get_current_game_telemetry": get_current_game_telemetry,
         "get_current_game_status": get_current_game_status,
@@ -1628,6 +2101,7 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         "search_and_route_destination": search_and_route_destination,
         "route_to_map_bookmark": route_to_map_bookmark,
         "remember_game_poi": remember_game_poi,
+        "query_player_profile": query_player_profile,
         "pan_game_map": pan_game_map,
         "place_map_marker": place_map_marker,
         "center_map_on_player": center_map_on_player,
@@ -1641,4 +2115,7 @@ def register_game_tools(dispatcher, game_manager, engine=None):
         "delete_game_macro": delete_game_macro,
         "save_game_trigger": save_game_trigger,
         "list_game_triggers": list_game_triggers,
+        "plot_neutron_route": plot_neutron_route,
+        "plot_cargo_vector": plot_cargo_vector,
+        "plot_xeno_survey": plot_xeno_survey,
     }

@@ -1492,9 +1492,10 @@ class HudWindow:
             self.bridge.set_hud_window(self)
 
         # Ensure WebView2 user data folder is directed to writable %LOCALAPPDATA%\Aether\WebView2
-        # BEFORE calling webview.create_window() or webview.start().
+        # and configure Chromium log level BEFORE calling webview.create_window() or webview.start().
         webview_cache_dir = get_webview_cache_dir()
         os.environ["WEBVIEW2_USER_DATA_FOLDER"] = webview_cache_dir
+        self._configure_webview2_browser_args()
 
         # Determine path to static UI assets
         base_dir = get_resource_dir()
@@ -1840,6 +1841,26 @@ class HudWindow:
         except Exception:
             pass
 
+        def _dispose_webview_control(win_obj):
+            """Explicitly disposes the underlying WinForms WebView2 control before Form teardown."""
+            try:
+                native = getattr(win_obj, "native", None) if win_obj is not None else None
+                browser = getattr(native, "browser", None) if native is not None else None
+                wv = getattr(browser, "webview", None) if browser is not None else None
+                if wv is not None and not getattr(wv, "IsDisposed", False) and not getattr(wv, "Disposing", False):
+                    wv.Dispose()
+            except Exception:
+                pass
+
+        def _destroy_window_cleanly(win_obj):
+            if win_obj is None:
+                return
+            _dispose_webview_control(win_obj)
+            try:
+                win_obj.destroy()
+            except Exception:
+                pass
+
         def _invoke_on_ui_or_direct(win_obj, fn):
             def _safe_run():
                 try:
@@ -1861,40 +1882,65 @@ class HudWindow:
                     return
             _safe_run()
 
-        try:
-            if self.overlay_window:
-                _invoke_on_ui_or_direct(self.overlay_window, self.overlay_window.destroy)
-        except Exception:
-            pass
-        if destroy_main:
-            if sys.platform == "win32" and has_native_ui:
-                try:
-                    from System.Windows.Forms import Application
+        if destroy_main and sys.platform == "win32" and has_native_ui:
+            try:
+                from System.Windows.Forms import Application
 
-                    def _exit_winforms():
-                        try:
-                            if self.window:
-                                self.window.destroy()
-                        except Exception:
-                            pass
-                        try:
-                            Application.Exit()
-                        except Exception:
-                            pass
+                def _exit_winforms():
+                    # Dispose and destroy overlay first on the shared WinForms STA thread
+                    # so WebView2 controllers shut down sequentially before Application.Exit().
+                    _destroy_window_cleanly(self.overlay_window)
+                    _destroy_window_cleanly(self.window)
+                    try:
+                        Application.Exit()
+                    except Exception:
+                        pass
 
-                    _invoke_on_ui_or_direct(self.window, _exit_winforms)
-                except Exception:
-                    pass
-            else:
+                ui_target = self.window if getattr(self.window, "native", None) is not None else self.overlay_window
+                _invoke_on_ui_or_direct(ui_target, _exit_winforms)
+            except Exception:
+                pass
+        else:
+            try:
+                if self.overlay_window:
+                    _invoke_on_ui_or_direct(
+                        self.overlay_window,
+                        lambda: _destroy_window_cleanly(self.overlay_window),
+                    )
+            except Exception:
+                pass
+            if destroy_main:
                 try:
                     if self.window:
-                        _invoke_on_ui_or_direct(self.window, self.window.destroy)
+                        _invoke_on_ui_or_direct(
+                            self.window,
+                            lambda: _destroy_window_cleanly(self.window),
+                        )
                 except Exception:
                     pass
+            elif sys.platform == "win32" and has_native_ui and self.window:
+                # When called from main window's on_closing, dispose its WebView2 control
+                # on the UI thread before the Form finishes closing.
+                _invoke_on_ui_or_direct(self.window, lambda: _dispose_webview_control(self.window))
 
     def close_all(self):
         """Cleanly closes all windows and stops tray."""
         self._cleanup_before_window_close(destroy_main=True)
+
+    @staticmethod
+    def _configure_webview2_browser_args() -> None:
+        """
+        Sets WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS to keep ElasticOverscroll disabled
+        and set Chromium --log-level=3 (FATAL only) to suppress benign WebView2
+        teardown noise such as window_impl.cc Chrome_WidgetWin_0 unregister errors.
+        """
+        existing = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip()
+        parts = existing.split() if existing else []
+        if not any(p.startswith("--disable-features=") and "ElasticOverscroll" in p for p in parts):
+            parts.append("--disable-features=ElasticOverscroll")
+        if not any(p == "--log-level" or p.startswith("--log-level=") for p in parts):
+            parts.append("--log-level=3")
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(parts)
 
     @staticmethod
     def _ensure_webview_pdf_default_preference(storage_dir: str) -> None:
@@ -1997,6 +2043,7 @@ class HudWindow:
         logging.getLogger("pywebview").setLevel(logging.DEBUG)
         storage_dir = get_webview_cache_dir()
         os.environ["WEBVIEW2_USER_DATA_FOLDER"] = storage_dir
+        self._configure_webview2_browser_args()
         self._clear_stale_webview_cache(storage_dir)
         self._ensure_webview_pdf_default_preference(storage_dir)
         print(f"[HUD] Launching pywebview window from {self.html_url}...")
@@ -2026,4 +2073,11 @@ class HudWindow:
             raise
         finally:
             self._cleanup_before_window_close(destroy_main=False)
+            watchdog = getattr(self, "_shutdown_watchdog", None)
+            if watchdog is not None:
+                try:
+                    watchdog.cancel()
+                except Exception:
+                    pass
+                self._shutdown_watchdog = None
 

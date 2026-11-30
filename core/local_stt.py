@@ -6,6 +6,7 @@ running strictly on CPU (0% GPU / 0 MB VRAM impact on games).
 
 import io
 import os
+import re
 import shutil
 import tarfile
 import threading
@@ -19,6 +20,33 @@ import numpy as np
 from core.logger import get_logger
 
 logger = get_logger("LocalSTT")
+
+
+def apply_game_stt_corrections(transcript: str, corrections: Optional[Dict[str, str]]) -> str:
+    """
+    Applies per-game declarative phonetic STT vocabulary corrections (e.g. 'request document' -> 'request docking')
+    case-insensitively on word boundaries, longest phrase first (<0.05ms overhead).
+    100% game-agnostic: all vocabulary mappings live in each game's module.json (`stt_corrections`).
+    """
+    txt = (transcript or "").strip()
+    if not txt or not isinstance(corrections, dict) or not corrections:
+        return txt
+    out = txt
+    # Longest patterns first so more specific phrases win over shorter substrings
+    for wrong in sorted(corrections.keys(), key=lambda s: len(str(s)), reverse=True):
+        w_clean = str(wrong or "").strip()
+        right = str(corrections.get(wrong) or "").strip()
+        if not w_clean or not right:
+            continue
+        pat = re.compile(r"\b" + re.escape(w_clean) + r"\b", flags=re.IGNORECASE)
+        if pat.search(out):
+            def _repl(m, r=right):
+                matched = m.group(0)
+                if matched and matched[0].isupper():
+                    return r[0].upper() + r[1:]
+                return r
+            out = pat.sub(_repl, out)
+    return out
 
 DEFAULT_MODEL_SUBDIR = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
 PARAKEET_DOWNLOAD_URL = (

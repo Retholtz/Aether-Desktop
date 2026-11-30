@@ -4869,6 +4869,7 @@ class GuiBridge:
         aliases: Optional[list] = None,
         poi_id: str = "",
         callsign: str = "",
+        notes: str = "",
     ) -> dict:
         """Creates or updates a saved POI for a game profile from the UI."""
         return self.game_mgr.save_poi(
@@ -4879,6 +4880,7 @@ class GuiBridge:
             poi_id=poi_id or "",
             source="manual",
             callsign=callsign or "",
+            notes=notes,
         )
 
     def delete_game_poi(self, game_id: str, poi_id: str) -> dict:
@@ -6033,6 +6035,7 @@ class GuiBridge:
         mute_aether_alerts: bool = False,
         prompt_to_launch: bool = True,
         quiet_when_running: bool = False,
+        syncs_eddn: bool = False,
     ) -> dict:
         """Links a 3rd-party companion program to a game profile."""
         res = self.game_mgr.add_companion_app(
@@ -6043,12 +6046,16 @@ class GuiBridge:
             mute_aether_alerts=bool(mute_aether_alerts),
             prompt_to_launch=bool(prompt_to_launch),
             quiet_when_running=bool(quiet_when_running),
+            syncs_eddn=bool(syncs_eddn),
         )
         if res.get("success"):
             self._sync_telemetry_profile_override(game_id)
             eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
             if eng is not None:
                 eng._reset_context_flag = True
+            from core.ed_plotter import is_elite_dangerous_game
+            if is_elite_dangerous_game(game_id, self.game_mgr.get_profile(game_id)):
+                res["eddn_status"] = self.game_mgr.get_eddn_settings(game_id)
         return res
 
     def update_game_companion_app(self, game_id: str, app_id: str, updates: dict) -> dict:
@@ -6059,6 +6066,9 @@ class GuiBridge:
             eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
             if eng is not None:
                 eng._reset_context_flag = True
+            from core.ed_plotter import is_elite_dangerous_game
+            if is_elite_dangerous_game(game_id, self.game_mgr.get_profile(game_id)):
+                res["eddn_status"] = self.game_mgr.get_eddn_settings(game_id)
         return res
 
     def remove_game_companion_app(self, game_id: str, app_id: str) -> dict:
@@ -6069,11 +6079,72 @@ class GuiBridge:
             eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
             if eng is not None:
                 eng._reset_context_flag = True
+            from core.ed_plotter import is_elite_dangerous_game
+            if is_elite_dangerous_game(game_id, self.game_mgr.get_profile(game_id)):
+                res["eddn_status"] = self.game_mgr.get_eddn_settings(game_id)
         return res
 
     def launch_game_companion_app(self, game_id: str, app_id_or_name: str) -> dict:
         """Starts a linked 3rd-party companion program directly from the Games tab."""
         return self.game_mgr.launch_companion_app(app_id_or_name, game_id=game_id)
+
+    # --- Elite Dangerous Plotter & EDDN Sync Bridge API ---
+
+    def _sync_ed_plotter_state_from_adapter(self) -> None:
+        from core.ed_plotter import is_elite_dangerous_game
+        adapter = getattr(self.game_mgr, "active_telemetry_adapter", None) or getattr(self.game_mgr, "ed_watcher", None)
+        if adapter and hasattr(adapter, "get_state"):
+            gid = getattr(adapter, "game_id", "")
+            prof = self.game_mgr.get_profile(gid) if gid else None
+            if is_elite_dangerous_game(gid, prof):
+                try:
+                    self.game_mgr.ed_plotter.sync_telemetry_from_state(adapter.get_state())
+                except Exception:
+                    pass
+
+    def get_ed_plotter_state(self) -> dict:
+        """Returns Elite Dangerous Plotter routes, telemetry header, and UI accordion/filter state."""
+        if not getattr(self.game_mgr, "ed_plotter", None):
+            return {"success": False, "error": "Elite Plotter unavailable."}
+        self._sync_ed_plotter_state_from_adapter()
+        return {"success": True, **self.game_mgr.ed_plotter.get_snapshot()}
+
+    def ed_plotter_copy_next_hop(self, route_type: str = "") -> dict:
+        self._sync_ed_plotter_state_from_adapter()
+        return self.game_mgr.ed_plotter.copy_next_hop(route_type or None)
+
+    def ed_plotter_copy_system(self, system_name: str) -> dict:
+        return self.game_mgr.ed_plotter.copy_system_name(system_name)
+
+    def ed_plotter_skip_hop(self, route_type: str = "") -> dict:
+        self._sync_ed_plotter_state_from_adapter()
+        return self.game_mgr.ed_plotter.skip_hop(route_type or None)
+
+    def ed_plotter_clear_route(self, route_type: str = "") -> dict:
+        return self.game_mgr.ed_plotter.clear_route(route_type or None)
+
+    def ed_plotter_set_active_route(self, route_type: str = "") -> dict:
+        self._sync_ed_plotter_state_from_adapter()
+        return self.game_mgr.ed_plotter.set_active_route(route_type or None)
+
+    def ed_plotter_set_section_collapsed(self, section: str, collapsed: bool) -> dict:
+        return self.game_mgr.ed_plotter.set_section_collapsed(section, bool(collapsed))
+
+    def ed_plotter_set_cargo_filter(self, facility_filter: str) -> dict:
+        self._sync_ed_plotter_state_from_adapter()
+        return self.game_mgr.ed_plotter.set_cargo_facility_filter(facility_filter, replot=True)
+
+    def ed_plotter_set_xeno_high_payout(self, enabled: bool) -> dict:
+        return self.game_mgr.ed_plotter.set_xeno_high_payout_only(bool(enabled))
+
+    def get_ed_eddn_status(self, game_id: str) -> dict:
+        return self.game_mgr.get_eddn_settings(game_id)
+
+    def set_ed_eddn_sync(self, game_id: str, enabled: bool) -> dict:
+        return self.game_mgr.set_eddn_sync_enabled(game_id, bool(enabled))
+
+    def set_ed_eddn_delay_exobio(self, game_id: str, delayed: bool) -> dict:
+        return self.game_mgr.set_eddn_delay_exobio(game_id, bool(delayed))
 
     def list_installed_game_modules(self) -> dict:
         """Returns metadata for all installed bundled + user Game Modules."""
@@ -8772,6 +8843,30 @@ class GuiBridge:
             except Exception:
                 pass
         return res
+
+    def set_game_response_length(self, game_id: str = "", level: str = "balanced") -> dict:
+        """Persists the per-game Co-Pilot Response Length ('concise' | 'balanced' | 'detailed')."""
+        if not hasattr(self.game_mgr, "set_response_length"):
+            return {"success": False, "error": "Response length not supported."}
+        return self.game_mgr.set_response_length(game_id or None, level)
+
+    def get_game_stt_lexicon(self, game_id: str) -> dict:
+        """Returns unified STT Lexicon entries (module defaults + manual/auto-learned) for a game profile."""
+        if not game_id:
+            return {"success": False, "entries": []}
+        return {"success": True, "entries": self.game_mgr.get_stt_lexicon(game_id)}
+
+    def add_game_stt_lexicon_entry(self, game_id: str, heard: str, corrected: str) -> dict:
+        """Adds or updates a manual STT Lexicon correction for a game profile."""
+        if not game_id:
+            return {"success": False, "error": "Missing game_id."}
+        return self.game_mgr.add_stt_lexicon_entry(game_id, heard, corrected, source="manual")
+
+    def delete_game_stt_lexicon_entry(self, game_id: str, heard: str) -> dict:
+        """Removes (or suppresses if module default) an STT Lexicon correction for a game profile."""
+        if not game_id:
+            return {"success": False, "error": "Missing game_id."}
+        return self.game_mgr.delete_stt_lexicon_entry(game_id, heard)
 
     def get_audio_ducking_settings(self) -> dict:
 

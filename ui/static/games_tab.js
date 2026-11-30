@@ -14,9 +14,25 @@ let scratchpadDebounceTimer = null;
 let callsignDebounceTimer = null;
 let suppressAlertsDebounceTimer = null;
 
+function isEliteDangerousProfile(gameId, profile = null, uiCaps = null) {
+    const gid = String(gameId || '').trim().toLowerCase();
+    if (gid === 'elite_dangerous' || gid === 'elite_dangerous_64') return true;
+    const caps = uiCaps || (currentGamesData?.ui_capabilities || {})[gameId] || {};
+    if (caps.plotter_tab === true || caps.eddn_sync === true) return true;
+    const prof = profile || (currentGamesData?.profiles || {})[gameId] || {};
+    if (String(prof.module_id || '').trim().toLowerCase() === 'elite_dangerous') return true;
+    const exe = String(prof.process_name || prof.executable || '').trim().toLowerCase();
+    return exe.endsWith('elitedangerous64.exe');
+}
+window.isEliteDangerousProfile = isEliteDangerousProfile;
+
 function switchGameSubtab(tabKey) {
-    const valid = ['settings', 'intel', 'controls', 'memory'];
-    const target = valid.includes(tabKey) ? tabKey : 'settings';
+    const valid = ['settings', 'intel', 'plotter', 'controls', 'memory', 'lexicon'];
+    const isED = activeGameId ? isEliteDangerousProfile(activeGameId) : false;
+    let target = valid.includes(tabKey) ? tabKey : 'settings';
+    if (target === 'plotter' && !isED) {
+        target = 'settings';
+    }
     activeGameSubtab = target;
     document.querySelectorAll('.game-subtab-btn').forEach(btn => {
         const isAct = btn.dataset.gameSubtab === target;
@@ -27,11 +43,112 @@ function switchGameSubtab(tabKey) {
         const pane = document.getElementById(`game-subtab-${k}`);
         if (pane) pane.classList.toggle('hidden', k !== target);
     });
+    if (target === 'plotter' && activeGameId && isED) {
+        refreshEdPlotterState();
+    }
     if (target === 'memory' && activeGameId) {
         refreshGameMemories(activeGameId);
     }
+    if (target === 'lexicon' && activeGameId) {
+        refreshGameSttLexicon(activeGameId);
+    }
 }
 window.switchGameSubtab = switchGameSubtab;
+
+let _sttLexiconControlsWired = false;
+
+async function refreshGameSttLexicon(gameId) {
+    if (!gameId || !window.pywebview?.api?.get_game_stt_lexicon) return;
+    const tbody = document.getElementById('tbody-stt-lexicon');
+    const countEl = document.getElementById('stt-lexicon-count');
+    const errEl = document.getElementById('stt-lexicon-error');
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    try {
+        const res = await window.pywebview.api.get_game_stt_lexicon(gameId);
+        if (res && res.success) {
+            renderGameSttLexiconTable(res.entries || []);
+            if (countEl) countEl.textContent = `${(res.entries || []).length} entries`;
+        }
+    } catch (e) {
+        console.error("get_game_stt_lexicon error:", e);
+    }
+    if (!_sttLexiconControlsWired) {
+        _sttLexiconControlsWired = true;
+        const heardEl = document.getElementById('input-stt-lexicon-heard');
+        const corrEl = document.getElementById('input-stt-lexicon-corrected');
+        const addBtn = document.getElementById('btn-add-stt-lexicon');
+        const doAdd = async () => {
+            if (!activeGameId) return;
+            const h = (heardEl?.value || '').trim();
+            const c = (corrEl?.value || '').trim();
+            if (!h || !c) {
+                if (errEl) { errEl.textContent = 'Enter both a misheard phrase and its correction.'; errEl.style.display = 'block'; }
+                return;
+            }
+            try {
+                const r = await window.pywebview.api.add_game_stt_lexicon_entry(activeGameId, h, c);
+                if (r && r.success) {
+                    if (heardEl) heardEl.value = '';
+                    if (corrEl) corrEl.value = '';
+                    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+                    renderGameSttLexiconTable(r.entries || []);
+                    if (countEl) countEl.textContent = `${(r.entries || []).length} entries`;
+                } else if (errEl) {
+                    errEl.textContent = (r && r.error) || 'Failed to add entry.';
+                    errEl.style.display = 'block';
+                }
+            } catch (err) {
+                console.error("add_game_stt_lexicon_entry error:", err);
+            }
+        };
+        if (addBtn) addBtn.addEventListener('click', doAdd);
+        if (corrEl) corrEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') doAdd(); });
+    }
+}
+
+function renderGameSttLexiconTable(entries) {
+    const tbody = document.getElementById('tbody-stt-lexicon');
+    if (!tbody) return;
+    const list = Array.isArray(entries) ? entries : [];
+    tbody.innerHTML = '';
+    if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--text-muted); padding: 20px;">No STT Lexicon corrections yet. Add one above, or let Aether auto-learn as you play.</td></tr>`;
+        return;
+    }
+    list.forEach((entry) => {
+        const tr = document.createElement('tr');
+        const src = (entry.source || 'manual').toLowerCase();
+        const badge = src === 'auto'
+            ? `<span class="badge-status badge-online" style="font-size: 0.64rem;">AUTO</span>`
+            : (src === 'module'
+                ? `<span class="badge-status badge-offline" style="font-size: 0.64rem;">MODULE</span>`
+                : `<span class="badge-status badge-info" style="font-size: 0.64rem;">MANUAL</span>`);
+        tr.innerHTML = `
+            <td><code>${escapeGameHtml(entry.heard || '')}</code></td>
+            <td><strong>${escapeGameHtml(entry.corrected || '')}</strong></td>
+            <td>${badge}</td>
+            <td class="lex-actions-cell"></td>
+        `;
+        const actionsCell = tr.querySelector('.lex-actions-cell');
+        if (actionsCell) {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn-danger-sm';
+            delBtn.textContent = 'Delete';
+            delBtn.onclick = async () => {
+                if (!activeGameId) return;
+                const r = await window.pywebview.api.delete_game_stt_lexicon_entry(activeGameId, entry.heard);
+                if (r && r.success) {
+                    renderGameSttLexiconTable(r.entries || []);
+                    const countEl = document.getElementById('stt-lexicon-count');
+                    if (countEl) countEl.textContent = `${(r.entries || []).length} entries`;
+                }
+            };
+            actionsCell.appendChild(delBtn);
+        }
+        tbody.appendChild(tr);
+    });
+}
 
 let _gameMemoryControlsWired = false;
 
@@ -508,6 +625,20 @@ function renderActiveGameDetail() {
     closeRenameGameInline();
     const titleEl = document.getElementById('game-active-title');
     if (titleEl) titleEl.textContent = profile.display_name || activeGameId;
+
+    const uiCapsEarly = (currentGamesData?.ui_capabilities || {})[activeGameId] || {};
+    const isEDEarly = isEliteDangerousProfile(activeGameId, profile, uiCapsEarly);
+    const plotterTabBtn = document.getElementById('btn-game-subtab-plotter');
+    if (plotterTabBtn) {
+        plotterTabBtn.classList.toggle('hidden', !isEDEarly);
+    }
+    const eddnSection = document.getElementById('game-eddn-sync-section');
+    if (eddnSection) {
+        eddnSection.classList.toggle('hidden', !isEDEarly);
+    }
+    if (!isEDEarly && activeGameSubtab === 'plotter') {
+        activeGameSubtab = 'settings';
+    }
     switchGameSubtab(activeGameSubtab);
 
     // Per-Game HUD Preference Selector
@@ -702,6 +833,16 @@ function renderActiveGameDetail() {
     const confStatus = document.getElementById('confirmation-level-save-status');
     if (confStatus) confStatus.textContent = '';
 
+    // Per-Game Response Length (Concise / Balanced / Detailed)
+    const respLen = (profile.response_length || 'balanced').toLowerCase();
+    const respRadio = document.querySelector(`input[name="gameResponseLength"][value="${respLen}"]`) || document.getElementById('radio-game-resplen-balanced');
+    if (respRadio) respRadio.checked = true;
+    const respStatus = document.getElementById('response-length-save-status');
+    if (respStatus) respStatus.textContent = '';
+
+    // Refresh STT Lexicon if currently viewing that sub-tab
+    refreshGameSttLexicon(activeGameId);
+
     // Companion Chit-Chat Controls
     const ccFreq = document.getElementById('select-game-chitchat-freq');
     const ccScreen = document.getElementById('chk-game-chitchat-screen');
@@ -789,6 +930,14 @@ function renderActiveGameDetail() {
 
     // Co-Pilot Intel & Log
     renderCopilotLog(profile.copilot_log || []);
+
+    // Elite Dangerous EDDN Sync & Plotter (strictly isolated to Elite Dangerous)
+    if (isEliteDangerousProfile(activeGameId, profile, uiCaps)) {
+        refreshEdEddnStatus(activeGameId);
+        if (activeGameSubtab === 'plotter') {
+            refreshEdPlotterState();
+        }
+    }
 }
 
 let currentGameMacrosMap = {};
@@ -1187,9 +1336,12 @@ function renderGamePoisTable(pois) {
         const aliasesText = Array.isArray(poi.aliases) && poi.aliases.length > 0
             ? poi.aliases.map(a => `<code>${escapeGameHtml(a)}</code>`).join(' ')
             : '<span style="color: var(--text-dim); font-size: 0.76rem;">—</span>';
+        const notesLine = poi.notes
+            ? `<div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">${escapeGameHtml(poi.notes)}</div>`
+            : '';
 
         tr.innerHTML = `
-            <td><strong>${escapeGameHtml(poi.name || poi.id || '')}</strong>${callsignTag}${srcBadge}</td>
+            <td><strong>${escapeGameHtml(poi.name || poi.id || '')}</strong>${callsignTag}${srcBadge}${notesLine}</td>
             <td><code>${escapeGameHtml(poi.system || '')}</code></td>
             <td>${aliasesText}</td>
             <td class="poi-actions-cell"></td>
@@ -1230,6 +1382,7 @@ function openPoiModal(existingPoi = null) {
     const callsignEl = document.getElementById('input-poi-callsign');
     const locEl = document.getElementById('input-poi-location');
     const aliasesEl = document.getElementById('input-poi-aliases');
+    const notesEl = document.getElementById('input-poi-notes');
     const errEl = document.getElementById('poi-modal-error');
 
     if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
@@ -1240,6 +1393,7 @@ function openPoiModal(existingPoi = null) {
     if (callsignEl) callsignEl.value = isEdit ? (existingPoi.callsign || '') : '';
     if (locEl) { locEl.value = isEdit ? (existingPoi.system || '') : ''; locEl.style.borderColor = ''; }
     if (aliasesEl) aliasesEl.value = isEdit && Array.isArray(existingPoi.aliases) ? existingPoi.aliases.join(', ') : '';
+    if (notesEl) notesEl.value = isEdit ? (existingPoi.notes || '') : '';
 
     modal.classList.remove('hidden');
     if (nameEl) nameEl.focus();
@@ -1257,6 +1411,7 @@ async function handleConfirmSavePoi() {
     const callsignEl = document.getElementById('input-poi-callsign');
     const locEl = document.getElementById('input-poi-location');
     const aliasesEl = document.getElementById('input-poi-aliases');
+    const notesEl = document.getElementById('input-poi-notes');
     const errEl = document.getElementById('poi-modal-error');
 
     const poiId = (idEl?.value || '').trim();
@@ -1264,6 +1419,7 @@ async function handleConfirmSavePoi() {
     const callsign = (callsignEl?.value || '').trim();
     const location = (locEl?.value || '').trim();
     const aliases = (aliasesEl?.value || '').split(',').map(s => s.trim()).filter(Boolean);
+    const notes = (notesEl?.value || '').trim();
 
     if (!name) {
         if (nameEl) { nameEl.style.borderColor = '#ef4444'; nameEl.focus(); }
@@ -1275,7 +1431,7 @@ async function handleConfirmSavePoi() {
     }
 
     try {
-        const res = await window.pywebview.api.save_game_poi(activeGameId, name, location, aliases, poiId, callsign);
+        const res = await window.pywebview.api.save_game_poi(activeGameId, name, location, aliases, poiId, callsign, notes);
         if (res && res.success) {
             closePoiModal();
             renderGamePoisTable(res.pois || []);
@@ -2314,6 +2470,28 @@ function initGamesTabEvents() {
         });
     });
 
+    // Per-Game Response Length Radio Wiring (Concise / Balanced / Detailed)
+    document.querySelectorAll('input[name="gameResponseLength"]').forEach((radio) => {
+        radio.addEventListener('change', async () => {
+            if (!radio.checked || !activeGameId) return;
+            const lvl = radio.value || 'balanced';
+            const stEl = document.getElementById('response-length-save-status');
+            try {
+                const res = await window.pywebview.api.set_game_response_length(activeGameId, lvl);
+                if (res && res.success) {
+                    const prof = currentGamesData?.profiles?.[activeGameId];
+                    if (prof) prof.response_length = res.level;
+                    if (stEl) {
+                        stEl.textContent = 'Saved';
+                        setTimeout(() => { if (stEl && stEl.textContent === 'Saved') stEl.textContent = ''; }, 1800);
+                    }
+                }
+            } catch (err) {
+                console.error("set_game_response_length error:", err);
+            }
+        });
+    });
+
     // Live UI sync when user switches confirmation level by voice in-game
     window.addEventListener('aether_confirmation_level_changed', (ev) => {
         const lvl = (ev?.detail?.level || '').toLowerCase();
@@ -2426,9 +2604,13 @@ function initGamesTabEvents() {
             closeMacroModal();
             closePoiModal();
             closeTriggerModal();
+            closeEddnConfirmModal();
             closeRenameGameInline();
         }
     });
+
+    // Elite Dangerous Plotter & EDDN Sync Controls
+    initEdPlotterAndEddnEvents();
 
     // Clear Co-Pilot Log
     document.getElementById('btn-clear-copilot-log')?.addEventListener('click', handleClearCopilotLog);
@@ -2772,6 +2954,13 @@ function startTelemetryPolling() {
                 }
                 // Refresh live running indicators for linked 3rd-party companion apps
                 refreshCompanionAppsStatus(activeGameId);
+                if (isEliteDangerousProfile(activeGameId)) {
+                    if (activeGameSubtab === 'plotter') {
+                        refreshEdPlotterState();
+                    } else if (activeGameSubtab === 'settings') {
+                        refreshEdEddnStatus(activeGameId);
+                    }
+                }
             } catch (e) {
                 // Ignore background poll errors
             }
@@ -2888,6 +3077,18 @@ function renderCompanionAppsList(apps) {
         rightDiv.appendChild(promptLabel);
         rightDiv.appendChild(muteLabel);
         rightDiv.appendChild(quietLabel);
+        if (isEliteDangerousProfile(activeGameId)) {
+            const eddnLabel = document.createElement('label');
+            eddnLabel.style.cssText = 'display: inline-flex; align-items: center; gap: 5px; font-size: 0.76rem; color: var(--text-secondary); cursor: pointer;';
+            eddnLabel.title = 'This companion program uploads telemetry to EDDN (auto-disables Aether EDDN Sync)';
+            const eddnChk = document.createElement('input');
+            eddnChk.type = 'checkbox';
+            eddnChk.checked = Boolean(app.syncs_eddn);
+            eddnChk.onchange = () => toggleCompanionAppFlag(app.id, 'syncs_eddn', eddnChk.checked);
+            eddnLabel.appendChild(eddnChk);
+            eddnLabel.appendChild(document.createTextNode('Syncs EDDN'));
+            rightDiv.appendChild(eddnLabel);
+        }
         rightDiv.appendChild(launchBtn);
         rightDiv.appendChild(delBtn);
 
@@ -2912,6 +3113,7 @@ async function toggleCompanionAppFlag(appId, field, value) {
                 }
             }
             if (Array.isArray(res.companion_apps)) renderCompanionAppsList(res.companion_apps);
+            if (res.eddn_status) applyEdEddnStatusUI(res.eddn_status);
         }
     } catch (err) {
         console.error("Failed updating companion app toggle:", err);
@@ -2951,6 +3153,7 @@ async function removeCompanionApp(appId, appName) {
                 }
             }
             renderCompanionAppsList(res.companion_apps || []);
+            if (res.eddn_status) applyEdEddnStatusUI(res.eddn_status);
         }
     } catch (err) {
         console.error("Failed removing companion app:", err);
@@ -2967,6 +3170,8 @@ function openAddCompanionAppModal() {
     const promptChk = document.getElementById('chk-companion-prompt-launch');
     const muteChk = document.getElementById('chk-companion-mute-alerts');
     const quietChk = document.getElementById('chk-companion-quiet-running');
+    const eddnLbl = document.getElementById('lbl-companion-syncs-eddn');
+    const eddnChk = document.getElementById('chk-companion-syncs-eddn');
     const procPanel = document.getElementById('panel-companion-running-processes');
     if (nameInput) {
         nameInput.value = '';
@@ -2980,6 +3185,8 @@ function openAddCompanionAppModal() {
     if (promptChk) promptChk.checked = true;
     if (muteChk) muteChk.checked = false;
     if (quietChk) quietChk.checked = false;
+    if (eddnChk) eddnChk.checked = false;
+    if (eddnLbl) eddnLbl.classList.toggle('hidden', !isEliteDangerousProfile(activeGameId));
     if (procPanel) procPanel.classList.add('hidden');
     modal.classList.remove('hidden');
     if (nameInput) nameInput.focus();
@@ -3118,6 +3325,7 @@ async function confirmAddCompanionApp() {
     const promptChk = document.getElementById('chk-companion-prompt-launch');
     const muteChk = document.getElementById('chk-companion-mute-alerts');
     const quietChk = document.getElementById('chk-companion-quiet-running');
+    const eddnChk = document.getElementById('chk-companion-syncs-eddn');
 
     const name = (nameInput?.value || '').trim();
     const procOrPath = (procInput?.value || '').trim();
@@ -3125,6 +3333,7 @@ async function confirmAddCompanionApp() {
     const promptToLaunch = promptChk ? Boolean(promptChk.checked) : true;
     const muteAlerts = muteChk ? Boolean(muteChk.checked) : false;
     const quietWhenRunning = quietChk ? Boolean(quietChk.checked) : false;
+    const syncsEddn = (eddnChk && isEliteDangerousProfile(activeGameId)) ? Boolean(eddnChk.checked) : false;
 
     if (!name && !procOrPath) {
         if (nameInput) {
@@ -3142,7 +3351,8 @@ async function confirmAddCompanionApp() {
             purpose,
             muteAlerts,
             promptToLaunch,
-            quietWhenRunning
+            quietWhenRunning,
+            syncsEddn
         );
         if (res && res.success) {
             const prof = currentGamesData?.profiles?.[activeGameId];
@@ -3155,6 +3365,7 @@ async function confirmAddCompanionApp() {
                 }
             }
             renderCompanionAppsList(res.companion_apps || []);
+            if (res.eddn_status) applyEdEddnStatusUI(res.eddn_status);
             closeAddCompanionAppModal();
             if (window.aetherUI?.showToast) {
                 window.aetherUI.showToast(`Linked 3rd-party program: ${res.app?.name || name}`);
@@ -3437,6 +3648,563 @@ window.startTelemetryPolling = startTelemetryPolling;
 window.updateTelemetryHUD = updateTelemetryHUD;
 window.escapeGameHtml = escapeGameHtml;
 window.refreshLocalGameSttStatus = refreshLocalGameSttStatus;
+
+// ============================================================================
+// ELITE DANGEROUS: EDDN SYNC & PLOTTER TAB CONTROLLER
+// ============================================================================
+
+let _edEventsWired = false;
+let _lastPlotterSnapshot = null;
+
+function formatCreditsShort(val) {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n) || n <= 0) return '0 Cr';
+    if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B Cr`;
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M Cr`;
+    if (n >= 1_000) return `${Math.round(n).toLocaleString()} Cr`;
+    return `${Math.round(n)} Cr`;
+}
+
+function formatLsShort(val) {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n) || n <= 0) return '—';
+    if (n >= 1000) return `${(n / 1000).toFixed(1)}k Ls`;
+    return `${Math.round(n)} Ls`;
+}
+
+function openEddnConfirmModal() {
+    const modal = document.getElementById('modal-eddn-confirm');
+    if (modal) modal.classList.remove('hidden');
+}
+
+function closeEddnConfirmModal() {
+    const modal = document.getElementById('modal-eddn-confirm');
+    if (modal) modal.classList.add('hidden');
+}
+
+function applyEdEddnStatusUI(status) {
+    const chkSync = document.getElementById('chk-game-eddn-sync');
+    const lblSync = document.getElementById('lbl-game-eddn-sync');
+    const chkDelay = document.getElementById('chk-game-eddn-delay-exobio');
+    const lblDelay = document.getElementById('lbl-game-eddn-delay-exobio');
+    const conflictNote = document.getElementById('eddn-sync-conflict-note');
+    if (!chkSync || !chkDelay) return;
+
+    const hasConflict = Boolean(status && status.conflict);
+    const enabled = Boolean(status && status.enabled && !hasConflict);
+    const delayed = status && status.delay_exobio_until_docked !== undefined
+        ? Boolean(status.delay_exobio_until_docked)
+        : true;
+
+    chkSync.checked = enabled;
+    chkSync.disabled = hasConflict;
+    if (lblSync) lblSync.classList.toggle('eddn-option-disabled', hasConflict);
+
+    chkDelay.checked = delayed;
+    chkDelay.disabled = !enabled;
+    if (lblDelay) lblDelay.classList.toggle('eddn-option-disabled', !enabled);
+
+    if (conflictNote) {
+        if (hasConflict && status.conflict?.message) {
+            conflictNote.textContent = status.conflict.message;
+            conflictNote.classList.remove('hidden');
+        } else {
+            conflictNote.textContent = '';
+            conflictNote.classList.add('hidden');
+        }
+    }
+
+    if (activeGameId && currentGamesData?.profiles?.[activeGameId]) {
+        currentGamesData.profiles[activeGameId].eddn_sync_enabled = enabled;
+        currentGamesData.profiles[activeGameId].eddn_delay_exobio_until_docked = delayed;
+    }
+}
+
+async function refreshEdEddnStatus(gameId) {
+    if (!gameId || !isEliteDangerousProfile(gameId) || !window.pywebview?.api?.get_ed_eddn_status) return;
+    try {
+        const res = await window.pywebview.api.get_ed_eddn_status(gameId);
+        if (res && res.success && gameId === activeGameId) {
+            applyEdEddnStatusUI(res);
+        }
+    } catch (e) {
+        console.debug('refreshEdEddnStatus error:', e);
+    }
+}
+
+async function copyTextWithFeedback(sysName, btnEl = null) {
+    if (!sysName) return;
+    let copied = false;
+    try {
+        if (window.pywebview?.api?.ed_plotter_copy_system) {
+            const res = await window.pywebview.api.ed_plotter_copy_system(sysName);
+            copied = Boolean(res && res.success);
+        }
+    } catch (_) {
+        copied = false;
+    }
+    if (!copied && navigator.clipboard?.writeText) {
+        try {
+            await navigator.clipboard.writeText(sysName);
+            copied = true;
+        } catch (_) {
+            copied = false;
+        }
+    }
+    if (btnEl && copied) {
+        const orig = btnEl.innerHTML;
+        btnEl.textContent = `✓ Copied "${sysName}"`;
+        setTimeout(() => { btnEl.innerHTML = orig; }, 1400);
+    }
+    if (copied && window.aetherUI?.showToast) {
+        window.aetherUI.showToast(`Copied "${sysName}" to clipboard.`);
+    }
+}
+
+function renderStatusCell(hop) {
+    const st = hop.status || 'pending';
+    if (st === 'completed') {
+        return '<span class="plotter-done-badge" title="Cleared">✓</span>';
+    }
+    if (st === 'current') {
+        return '<span class="plotter-next-badge" title="Next Hop">▶ NEXT</span>';
+    }
+    return `<span style="color: var(--text-muted); font-weight: 600;">#${hop.index || ''}</span>`;
+}
+
+function buildRouteSummaryText(route, extraSuffix = '') {
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) return '';
+    const start = route.start_system || route.hops[0]?.system || '—';
+    const dest = route.destination_system || route.hops[route.hops.length - 1]?.system || '—';
+    const cur = route.current_hop_index || 1;
+    const total = route.hops.length;
+    const remLy = route.remaining_ly != null ? `${Number(route.remaining_ly).toFixed(1)} LY` : '';
+    const tail = extraSuffix || remLy;
+    return `Start: ${start} → Destination: ${dest} | Hop ${cur}/${total}${tail ? ` (${tail})` : ''}`;
+}
+
+function renderEdPlotterAccordionHeader(sectionKey, route, activeType, extraSuffix = '') {
+    const card = document.getElementById(`plotter-card-${sectionKey}`);
+    const summaryEl = document.getElementById(`plotter-summary-${sectionKey}`);
+    const badgeActive = document.getElementById(`plotter-badge-active-${sectionKey}`);
+    const btnSetActive = document.getElementById(`btn-set-active-${sectionKey}`);
+    const btnClear = document.getElementById(`btn-clear-${sectionKey}`);
+    const hasRoute = Boolean(route && Array.isArray(route.hops) && route.hops.length > 0);
+    const isActive = activeType === sectionKey;
+
+    if (summaryEl) {
+        if (hasRoute) {
+            summaryEl.textContent = buildRouteSummaryText(route, extraSuffix);
+            summaryEl.classList.remove('hidden');
+        } else {
+            summaryEl.textContent = '';
+            summaryEl.classList.add('hidden');
+        }
+    }
+    if (badgeActive) badgeActive.classList.toggle('hidden', !(hasRoute && isActive));
+    if (btnSetActive) btnSetActive.classList.toggle('hidden', !(hasRoute && !isActive));
+    if (btnClear) btnClear.classList.toggle('hidden', !hasRoute);
+    if (card) {
+        const header = document.getElementById(`plotter-header-${sectionKey}`);
+        if (header) header.setAttribute('aria-expanded', card.classList.contains('collapsed') ? 'false' : 'true');
+    }
+}
+
+function renderNeutronTable(route, telemetry) {
+    const metaEl = document.getElementById('plotter-meta-neutron');
+    const tbody = document.getElementById('tbody-plotter-neutron');
+    if (!tbody) return;
+
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
+        if (metaEl) metaEl.innerHTML = '<span>No Neutron Superhighway route plotted. Ask Aether: <em>"Plot a neutron route to Colonia"</em>.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No route plotted yet.</td></tr>';
+        return;
+    }
+
+    const curLoc = telemetry?.star_system || 'Unknown';
+    if (metaEl) {
+        metaEl.innerHTML = `
+            <span class="plotter-meta-item">Start System: <strong>${escapeGameHtml(route.start_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Current Location: <strong>${escapeGameHtml(curLoc)}</strong></span>
+            <span class="plotter-meta-item">Final Destination: <strong>${escapeGameHtml(route.destination_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Total Jumps: <strong>${route.total_jumps ?? route.hops.length}</strong></span>
+            <span class="plotter-meta-item">Remaining LY: <strong>${Number(route.remaining_ly || 0).toFixed(1)} LY</strong></span>
+        `;
+    }
+
+    tbody.innerHTML = '';
+    route.hops.forEach(hop => {
+        const tr = document.createElement('tr');
+        const st = hop.status || 'pending';
+        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+
+        const starType = hop.star_type || 'standard';
+        const starBadge = starType === 'neutron'
+            ? '<span class="plotter-star-badge plotter-star-neutron">⚡ Neutron</span>'
+            : (starType === 'fuel'
+                ? '<span class="plotter-star-badge plotter-star-fuel">⛽ Fuel (KGBFOAM)</span>'
+                : '<span class="plotter-star-badge plotter-star-standard">Standard</span>');
+
+        tr.innerHTML = `
+            <td>${renderStatusCell(hop)}</td>
+            <td class="neutron-sys-cell"></td>
+            <td>${starBadge}</td>
+            <td>${Number(hop.distance_ly || 0).toFixed(1)} LY</td>
+            <td>${Number(hop.remaining_ly || 0).toFixed(1)} LY</td>
+        `;
+        const sysCell = tr.querySelector('.neutron-sys-cell');
+        if (sysCell) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'plotter-copy-btn plotter-target-text';
+            btn.title = 'Click to copy system name';
+            btn.innerHTML = `<span>${escapeGameHtml(hop.system || '')}</span><span style="opacity:0.6;font-size:0.74rem;">📋</span>`;
+            btn.onclick = () => copyTextWithFeedback(hop.system || '', btn);
+            sysCell.appendChild(btn);
+        }
+        tbody.appendChild(tr);
+    });
+}
+
+function renderCargoTable(route, telemetry, uiState) {
+    const metaEl = document.getElementById('plotter-meta-cargo');
+    const tbody = document.getElementById('tbody-plotter-cargo');
+    const filterVal = uiState?.cargo_facility_filter || route?.facility_filter || 'ports_and_settlements';
+
+    document.querySelectorAll('#cargo-facility-filter-group .plotter-seg-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.cargoFilter === filterVal);
+    });
+
+    if (!tbody) return;
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
+        if (metaEl) metaEl.innerHTML = '<span>No Cargo Vector trade route plotted. Ask Aether: <em>"Plot a 5-hop cargo trade route"</em>.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No trade route plotted yet.</td></tr>';
+        return;
+    }
+
+    const startLabel = route.start_station ? `${route.start_system || '—'} / ${route.start_station}` : (route.start_system || '—');
+    const curLoc = telemetry?.docked && telemetry?.station
+        ? `${telemetry.star_system || '—'} / ${telemetry.station}`
+        : (telemetry?.star_system || 'Unknown');
+    const destLabel = route.destination_station ? `${route.destination_system || '—'} / ${route.destination_station}` : (route.destination_system || '—');
+
+    if (metaEl) {
+        metaEl.innerHTML = `
+            <span class="plotter-meta-item">Start System / Port: <strong>${escapeGameHtml(startLabel)}</strong></span>
+            <span class="plotter-meta-item">Current Location: <strong>${escapeGameHtml(curLoc)}</strong></span>
+            <span class="plotter-meta-item">Final Destination: <strong>${escapeGameHtml(destLabel)}</strong></span>
+            <span class="plotter-meta-item">Est. Total Profit: <strong>${escapeGameHtml(formatCreditsShort(route.est_total_profit || 0))}</strong></span>
+        `;
+    }
+
+    tbody.innerHTML = '';
+    route.hops.forEach(hop => {
+        const tr = document.createElement('tr');
+        const st = hop.status || 'pending';
+        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+
+        const icon = hop.facility_type === 'settlement' ? '🏭' : '🛰️';
+        const stnType = hop.station_type_label || (hop.facility_type === 'settlement' ? 'Settlement' : 'Starport');
+        const pad = hop.pad_size || 'M';
+        const lsStr = formatLsShort(hop.distance_ls);
+        const manifestText = hop.is_final_destination
+            ? '<strong>SELL ALL (Final Destination)</strong>'
+            : escapeGameHtml(hop.buy_manifest_text || '—');
+        const profitStr = hop.est_profit > 0 ? formatCreditsShort(hop.est_profit) : '—';
+
+        tr.innerHTML = `
+            <td>${renderStatusCell(hop)}</td>
+            <td><span class="plotter-target-text"><strong>${escapeGameHtml(hop.system || '')}</strong></span></td>
+            <td>
+                <div class="plotter-target-text">${icon} <strong>${escapeGameHtml(hop.station || '—')}</strong></div>
+                <div class="plotter-facility-badge">${escapeGameHtml(stnType)} · ${escapeGameHtml(pad)} · ${escapeGameHtml(lsStr)}</div>
+            </td>
+            <td>${manifestText}</td>
+            <td><strong>${escapeGameHtml(profitStr)}</strong></td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+function renderXenoTable(route, telemetry, uiState) {
+    const metaEl = document.getElementById('plotter-meta-xeno');
+    const tbody = document.getElementById('tbody-plotter-xeno');
+    const hpChk = document.getElementById('chk-xeno-high-payout');
+    const hpOnly = uiState?.xeno_high_payout_only !== undefined ? Boolean(uiState.xeno_high_payout_only) : true;
+    if (hpChk) hpChk.checked = hpOnly;
+    if (!tbody) return;
+
+    if (!route || !Array.isArray(route.hops) || route.hops.length === 0) {
+        if (metaEl) metaEl.innerHTML = '<span>No Xeno-Survey route plotted. Ask Aether: <em>"Plot an exobiology survey route"</em>.</span>';
+        tbody.innerHTML = '<tr><td colspan="5" class="plotter-empty-cell">No exobiology survey plotted yet.</td></tr>';
+        return;
+    }
+
+    const curLoc = telemetry?.star_system || 'Unknown';
+    if (metaEl) {
+        metaEl.innerHTML = `
+            <span class="plotter-meta-item">Start System: <strong>${escapeGameHtml(route.start_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Current Location: <strong>${escapeGameHtml(curLoc)}</strong></span>
+            <span class="plotter-meta-item">Final Destination: <strong>${escapeGameHtml(route.destination_system || '—')}</strong></span>
+            <span class="plotter-meta-item">Est. Survey Value: <strong>${escapeGameHtml(formatCreditsShort(route.est_survey_value || 0))}</strong></span>
+        `;
+    }
+
+    tbody.innerHTML = '';
+    route.hops.forEach(hop => {
+        const tr = document.createElement('tr');
+        const st = hop.status || 'pending';
+        tr.className = st === 'completed' ? 'plotter-row-completed' : (st === 'current' ? 'plotter-row-current' : '');
+
+        const ffBadge = hop.first_footfall_bonus
+            ? '<span class="plotter-footfall-badge">★ 5x First Footfall</span>'
+            : '';
+        const targetsHtml = (hop.targets || []).map(t => {
+            const valStr = formatCreditsShort(t.value || 0);
+            return `<div>${escapeGameHtml(t.species || 'Biological')} <span style="color: var(--text-muted);">(~${escapeGameHtml(valStr)})</span></div>`;
+        }).join('') || '—';
+
+        const samplesDone = Number(hop.samples_done || 0);
+        const samplesReq = Number(hop.samples_required || 3);
+        const samplesCls = samplesDone >= samplesReq ? 'plotter-samples-badge complete' : 'plotter-samples-badge';
+
+        tr.innerHTML = `
+            <td>${renderStatusCell(hop)}</td>
+            <td><span class="plotter-target-text"><strong>${escapeGameHtml(hop.system || '')}</strong></span></td>
+            <td><span class="plotter-target-text"><code>${escapeGameHtml(hop.body || '—')}</code></span>${ffBadge}</td>
+            <td>${targetsHtml}</td>
+            <td><span class="${samplesCls}">${samplesDone}/${samplesReq}</span></td>
+        `;
+        tbody.appendChild(tr);
+    });
+}
+
+function renderEdPlotterState(data) {
+    if (!data || !data.success) return;
+    _lastPlotterSnapshot = data;
+
+    const tel = data.telemetry || {};
+    const uiState = data.ui_state || {};
+    const routes = data.routes || {};
+    const activeRt = data.active_route_type || null;
+
+    // Top Header Bar
+    const locEl = document.getElementById('plotter-current-location');
+    if (locEl) {
+        const sys = tel.star_system || 'Unknown';
+        locEl.textContent = (tel.docked && tel.station) ? `${sys} — ${tel.station}` : sys;
+    }
+    const specsEl = document.getElementById('plotter-ship-specs');
+    if (specsEl) {
+        const parts = [];
+        if (tel.ship_name || tel.ship_type) parts.push(tel.ship_name || tel.ship_type);
+        if (tel.max_jump_range > 0) parts.push(`${Number(tel.max_jump_range).toFixed(1)} LY Jump`);
+        if (tel.cargo_capacity > 0) parts.push(`${tel.cargo_capacity}t Cargo`);
+        if (tel.ship_pad_size) parts.push(`Pad ${tel.ship_pad_size}`);
+        specsEl.textContent = parts.length ? parts.join(' · ') : 'Waiting for ship Loadout telemetry...';
+    }
+    const ownerEl = document.getElementById('plotter-active-owner');
+    const nextHopEl = document.getElementById('plotter-active-next-hop');
+    if (ownerEl) {
+        ownerEl.textContent = activeRt ? (data.active_route_label || activeRt) : 'None';
+        ownerEl.className = `badge-status ${activeRt ? 'badge-info' : 'badge-offline'}`;
+    }
+    if (nextHopEl) {
+        nextHopEl.textContent = data.active_next_hop?.system || '—';
+    }
+
+    // Apply persisted collapsed states
+    const collapsed = uiState.collapsed || {};
+    ['neutron', 'cargo', 'xeno'].forEach(sec => {
+        const card = document.getElementById(`plotter-card-${sec}`);
+        if (card) card.classList.toggle('collapsed', Boolean(collapsed[sec]));
+    });
+
+    // Render each section header + body
+    renderEdPlotterAccordionHeader('neutron', routes.neutron, activeRt);
+    renderNeutronTable(routes.neutron, tel);
+
+    renderEdPlotterAccordionHeader(
+        'cargo',
+        routes.cargo,
+        activeRt,
+        routes.cargo?.est_total_profit ? formatCreditsShort(routes.cargo.est_total_profit) : ''
+    );
+    renderCargoTable(routes.cargo, tel, uiState);
+
+    renderEdPlotterAccordionHeader(
+        'xeno',
+        routes.xeno,
+        activeRt,
+        routes.xeno?.est_survey_value ? formatCreditsShort(routes.xeno.est_survey_value) : ''
+    );
+    renderXenoTable(routes.xeno, tel, uiState);
+}
+
+async function refreshEdPlotterState() {
+    if (!activeGameId || !isEliteDangerousProfile(activeGameId) || !window.pywebview?.api?.get_ed_plotter_state) return;
+    try {
+        const res = await window.pywebview.api.get_ed_plotter_state();
+        if (res && res.success) {
+            renderEdPlotterState(res);
+        }
+    } catch (e) {
+        console.debug('refreshEdPlotterState error:', e);
+    }
+}
+
+function initEdPlotterAndEddnEvents() {
+    if (_edEventsWired) return;
+    _edEventsWired = true;
+
+    // 1. EDDN Sync Checkbox -> Confirmation Modal on Enable
+    const chkEddn = document.getElementById('chk-game-eddn-sync');
+    const chkDelay = document.getElementById('chk-game-eddn-delay-exobio');
+    const btnCancelConfirm = document.getElementById('btn-cancel-eddn-confirm');
+    const btnCloseConfirm = document.getElementById('btn-close-eddn-confirm-modal');
+    const btnConfirmEnable = document.getElementById('btn-confirm-enable-eddn');
+    const modalConfirm = document.getElementById('modal-eddn-confirm');
+
+    if (chkEddn) {
+        chkEddn.addEventListener('change', async () => {
+            if (!activeGameId || !isEliteDangerousProfile(activeGameId)) return;
+            if (chkEddn.checked) {
+                // Intercept turning ON and open confirmation modal before activating
+                chkEddn.checked = false;
+                openEddnConfirmModal();
+                return;
+            }
+            try {
+                const res = await window.pywebview.api.set_ed_eddn_sync(activeGameId, false);
+                if (res) applyEdEddnStatusUI(res);
+            } catch (err) {
+                console.error('set_ed_eddn_sync(false) error:', err);
+            }
+        });
+    }
+
+    if (chkDelay) {
+        chkDelay.addEventListener('change', async () => {
+            if (!activeGameId || !isEliteDangerousProfile(activeGameId)) return;
+            try {
+                const res = await window.pywebview.api.set_ed_eddn_delay_exobio(activeGameId, Boolean(chkDelay.checked));
+                if (res) applyEdEddnStatusUI(res);
+            } catch (err) {
+                console.error('set_ed_eddn_delay_exobio error:', err);
+            }
+        });
+    }
+
+    if (btnCancelConfirm) btnCancelConfirm.addEventListener('click', closeEddnConfirmModal);
+    if (btnCloseConfirm) btnCloseConfirm.addEventListener('click', closeEddnConfirmModal);
+    if (modalConfirm) {
+        modalConfirm.addEventListener('click', (e) => {
+            if (e.target && e.target.id === 'modal-eddn-confirm') closeEddnConfirmModal();
+        });
+    }
+    if (btnConfirmEnable) {
+        btnConfirmEnable.addEventListener('click', async () => {
+            closeEddnConfirmModal();
+            if (!activeGameId || !window.pywebview?.api?.set_ed_eddn_sync) return;
+            try {
+                const res = await window.pywebview.api.set_ed_eddn_sync(activeGameId, true);
+                if (res) {
+                    applyEdEddnStatusUI(res);
+                    if (!res.success && res.error && window.aetherUI?.showToast) {
+                        window.aetherUI.showToast(res.error);
+                    }
+                }
+            } catch (err) {
+                console.error('set_ed_eddn_sync(true) error:', err);
+            }
+        });
+    }
+
+    // 2. Plotter Top Quick Action Buttons
+    document.getElementById('btn-plotter-copy-next')?.addEventListener('click', async () => {
+        if (!window.pywebview?.api?.ed_plotter_copy_next_hop) return;
+        const res = await window.pywebview.api.ed_plotter_copy_next_hop('');
+        if (res && res.success && window.aetherUI?.showToast) {
+            window.aetherUI.showToast(`Copied next hop "${res.system}" to clipboard.`);
+        }
+    });
+    document.getElementById('btn-plotter-skip-hop')?.addEventListener('click', async () => {
+        if (!window.pywebview?.api?.ed_plotter_skip_hop) return;
+        const res = await window.pywebview.api.ed_plotter_skip_hop('');
+        if (res && res.success) renderEdPlotterState(res);
+    });
+    document.getElementById('btn-plotter-clear-active')?.addEventListener('click', async () => {
+        if (!window.pywebview?.api?.ed_plotter_clear_route) return;
+        const res = await window.pywebview.api.ed_plotter_clear_route('');
+        if (res && res.success) renderEdPlotterState(res);
+    });
+
+    // 3. Three Collapsible Route Accordions + Set Active / Clear buttons
+    ['neutron', 'cargo', 'xeno'].forEach(sec => {
+        const header = document.getElementById(`plotter-header-${sec}`);
+        const card = document.getElementById(`plotter-card-${sec}`);
+        const toggleSec = async () => {
+            if (!card) return;
+            const willCollapse = !card.classList.contains('collapsed');
+            card.classList.toggle('collapsed', willCollapse);
+            if (header) header.setAttribute('aria-expanded', willCollapse ? 'false' : 'true');
+            if (window.pywebview?.api?.ed_plotter_set_section_collapsed) {
+                try {
+                    await window.pywebview.api.ed_plotter_set_section_collapsed(sec, willCollapse);
+                } catch (_) {}
+            }
+        };
+        if (header) {
+            header.addEventListener('click', (e) => {
+                if (e.target.closest('button')) return;
+                toggleSec();
+            });
+            header.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    if (e.target.closest('button')) return;
+                    e.preventDefault();
+                    toggleSec();
+                }
+            });
+        }
+        document.getElementById(`btn-set-active-${sec}`)?.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (!window.pywebview?.api?.ed_plotter_set_active_route) return;
+            const res = await window.pywebview.api.ed_plotter_set_active_route(sec);
+            if (res && res.success) renderEdPlotterState(res);
+        });
+        document.getElementById(`btn-clear-${sec}`)?.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (!window.pywebview?.api?.ed_plotter_clear_route) return;
+            const res = await window.pywebview.api.ed_plotter_clear_route(sec);
+            if (res && res.success) renderEdPlotterState(res);
+        });
+    });
+
+    // 4. Cargo Vector Facility Filter Segmented Pills
+    document.querySelectorAll('#cargo-facility-filter-group .plotter-seg-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const ff = btn.dataset.cargoFilter;
+            if (!ff || !window.pywebview?.api?.ed_plotter_set_cargo_filter) return;
+            document.querySelectorAll('#cargo-facility-filter-group .plotter-seg-btn').forEach(b => {
+                b.classList.toggle('active', b.dataset.cargoFilter === ff);
+            });
+            const res = await window.pywebview.api.ed_plotter_set_cargo_filter(ff);
+            if (res && res.success) renderEdPlotterState(res);
+        });
+    });
+
+    // 5. Xeno-Survey High Payout Only Filter Checkbox
+    document.getElementById('chk-xeno-high-payout')?.addEventListener('change', async (e) => {
+        if (!window.pywebview?.api?.ed_plotter_set_xeno_high_payout) return;
+        const res = await window.pywebview.api.ed_plotter_set_xeno_high_payout(Boolean(e.target.checked));
+        if (res && res.success) renderEdPlotterState(res);
+    });
+}
+
+window.refreshEdPlotterState = refreshEdPlotterState;
+window.renderEdPlotterState = renderEdPlotterState;
+window.refreshEdEddnStatus = refreshEdEddnStatus;
 
 if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initGamesTabEvents);

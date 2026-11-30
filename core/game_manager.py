@@ -15,7 +15,7 @@ import uuid
 import sys
 import threading
 import xml.etree.ElementTree as ET
-from typing import Dict, Any, Optional, List, Callable
+from typing import Dict, Any, Optional, List, Callable, Tuple
 
 from core.telemetry import create_telemetry_adapter, BaseTelemetryAdapter
 from core.binds_scanners import scan_profile_bindings
@@ -158,6 +158,10 @@ class GameManager:
         self.data = self._load_profiles()
         self.active_telemetry_adapter: Optional[BaseTelemetryAdapter] = None
         self.macro_runner = MacroRunner()
+        from core.ed_plotter import ElitePlotterManager
+        from core.eddn_sync import EddnUploaderWorker
+        self.ed_plotter = ElitePlotterManager()
+        self.eddn_worker = EddnUploaderWorker(self)
 
         # Dedicated Game Mode state & automatic foreground window watcher
         self.game_mode_enabled: bool = False
@@ -240,6 +244,14 @@ class GameManager:
                     pass
             self.active_telemetry_adapter.on_event = _on_ev
         self.active_telemetry_adapter.start()
+        from core.ed_plotter import is_elite_dangerous_game
+        if is_elite_dangerous_game(game_id, prof) and hasattr(self.active_telemetry_adapter, "get_state"):
+            try:
+                st = self.active_telemetry_adapter.get_state()
+                self.ed_plotter.sync_telemetry_from_state(st)
+                self.eddn_worker.sync_client_header_from_state(st)
+            except Exception:
+                pass
 
     def sync_project_tracker_to_scratchpad(
         self,
@@ -990,6 +1002,7 @@ class GameManager:
                 "mute_aether_alerts": bool(entry.get("mute_aether_alerts", False)),
                 "quiet_when_running": bool(entry.get("quiet_when_running", False)),
                 "prompt_to_launch": bool(entry.get("prompt_to_launch", True)),
+                "syncs_eddn": bool(entry.get("syncs_eddn", False)),
             }
             if entry.get("url"):
                 norm["url"] = str(entry["url"]).strip()
@@ -1146,6 +1159,7 @@ class GameManager:
         mute_aether_alerts: bool = False,
         prompt_to_launch: bool = True,
         quiet_when_running: bool = False,
+        syncs_eddn: bool = False,
     ) -> dict:
         """Links a 3rd-party companion program to a game profile."""
         profile = self.get_profile(game_id)
@@ -1183,6 +1197,7 @@ class GameManager:
             "mute_aether_alerts": bool(mute_aether_alerts),
             "quiet_when_running": bool(quiet_when_running),
             "prompt_to_launch": bool(prompt_to_launch),
+            "syncs_eddn": bool(syncs_eddn),
         }
         if existing_idx is not None:
             apps[existing_idx] = entry
@@ -1190,6 +1205,9 @@ class GameManager:
             apps.append(entry)
 
         profile["companion_apps"] = apps
+        from core.ed_plotter import is_elite_dangerous_game
+        if syncs_eddn and is_elite_dangerous_game(game_id, profile):
+            profile["eddn_sync_enabled"] = False
         suppress_list = self._sync_companion_mute_alerts(profile)
         self._save_profiles(self.data)
         return {
@@ -1233,8 +1251,13 @@ class GameManager:
                 target["quiet_when_running"] = bool(updates["quiet_when_running"])
             if "prompt_to_launch" in updates:
                 target["prompt_to_launch"] = bool(updates["prompt_to_launch"])
+            if "syncs_eddn" in updates:
+                target["syncs_eddn"] = bool(updates["syncs_eddn"])
 
         profile["companion_apps"] = apps
+        from core.ed_plotter import is_elite_dangerous_game
+        if is_elite_dangerous_game(game_id, profile) and any(a.get("syncs_eddn") for a in apps):
+            profile["eddn_sync_enabled"] = False
         suppress_list = self._sync_companion_mute_alerts(profile)
         self._save_profiles(self.data)
         return {
@@ -1551,6 +1574,19 @@ class GameManager:
             except Exception:
                 window_title = ""
 
+            # Never treat browsers, editors, chat apps, terminals, or Aether itself as a game via window title
+            _NON_GAME_PROCESSES = {
+                "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
+                "vivaldi.exe", "arc.exe", "waterfox.exe", "librewolf.exe", "iexplore.exe",
+                "explorer.exe", "code.exe", "cursor.exe", "devenv.exe", "pycharm64.exe",
+                "notepad.exe", "notepad++.exe", "sublime_text.exe",
+                "discord.exe", "slack.exe", "teams.exe", "ms-teams.exe", "telegram.exe",
+                "powershell.exe", "pwsh.exe", "cmd.exe", "windowsterminal.exe",
+                "python.exe", "pythonw.exe", "aether.exe", "aether-desktop.exe",
+                "vlc.exe", "spotify.exe", "obs64.exe", "steamwebhelper.exe",
+            }
+            is_non_game_app = proc_name in _NON_GAME_PROCESSES
+
             for gid, profile in self.data.get("profiles", {}).items():
                 raw_pname = (profile.get("executable") or profile.get("process_name") or "").strip()
                 pname = os.path.basename(raw_pname).lower()
@@ -1567,8 +1603,10 @@ class GameManager:
                         any(proc_name == pe or os.path.splitext(pe)[0] in proc_name or proc_name in pe for pe in paired_exes)):
                         return gid
 
-                # B. Match window title containing game display name or title words
-                if dname and len(dname) > 3:
+                # B. Window-title fallback ONLY for profiles with no executable configured,
+                # and NEVER on web browsers / IDEs / chat apps (prevents Inara/wiki/YouTube tabs
+                # titled "Elite Dangerous | INARA" from activating Game Mode when the game isn't running).
+                if not pname and not is_non_game_app and dname and len(dname) > 3:
                     if dname in window_title:
                         return gid
                     words = [w for w in re.split(r'[^a-zA-Z0-9]+', dname) if len(w) > 2]
@@ -1878,7 +1916,9 @@ class GameManager:
                     psys = pv.get("system") or pv.get("location")
                     aliases = pv.get("aliases") or []
                     alias_str = f" ({', '.join(aliases[:2])})" if aliases else ""
-                    poi_lines.append(f"- {pname}{alias_str} -> {psys}")
+                    pnotes = str(pv.get("notes") or "").strip()
+                    notes_str = f" — {pnotes[:80]}" if pnotes else ""
+                    poi_lines.append(f"- {pname}{alias_str} -> {psys}{notes_str}")
             if poi_lines:
                 parts.append("REMEMBERED POIs & ASSETS (route to parent system/region):\n" + "\n".join(poi_lines))
 
@@ -1895,6 +1935,17 @@ class GameManager:
                     "GAME MEMORY & PLAYER PREFERENCES (CROSS-SESSION BASELINE — remember & honor these in-character):\n"
                     + "\n".join(mem_lines)
                 )
+
+        # 4c. Automatic Local Player Profile Baseline (~50-80 tokens; full collections queried via query_player_profile)
+        try:
+            lp_baseline = self.get_local_profile_baseline(active_id)
+            if lp_baseline:
+                parts.append(
+                    "PLAYER PROFILE BASELINE (auto-indexed from local game data — call `query_player_profile` for full fleet/roster/materials/engineers/loadout):\n"
+                    + lp_baseline
+                )
+        except Exception:
+            pass
 
         # 5. Co-Pilot Role Directive
         parts.append(
@@ -1924,6 +1975,8 @@ class GameManager:
             f"1. IMMERSION & IN-CHARACTER MANDATE:\n"
             f"   - You are exclusively operating within {universe_name} in {game_title}.\n"
             f"   - Speak, react, and advise solely as the player's in-game companion. Stay 100% in-character at all times.\n"
+            f"   - NEVER break the 4th wall by naming real-world game developers, studios, publishers, or patch notes — attribute ships, gear, and world updates to in-universe manufacturers, guilds, or factions instead.\n"
+            f"   - Always check live telemetry `- Systems:` flags (Night Vision, Lights, Hardpoints, Cargo Scoop, Gear, Silent Running) before giving advice — never tell the player to turn on a system that telemetry shows is already ON.\n"
             f"   - NEVER break character to discuss, explain, or troubleshoot real-world software, programming, Python code, system architecture, desktop bugs, or real-world events.\n"
             f"   - HARDWARE, THERMALS & FPS EXCEPTION: Real-time gaming rig performance metrics (CPU and GPU thermals/temperatures, VRAM allocation, and live FPS/frametime) ARE EXPLICITLY ALLOWED during Game Mode. If the player asks about thermals, temps, FPS, frame rates, or hardware status, DO NOT deflect. Invoke `get_hardware_telemetry` immediately and report the metrics directly.\n"
             f"   - If the player asks about other unrelated real-world software, code, bugs, or out-of-game matters: DO NOT ANSWER OR DISCUSS SOFTWARE. Deflect in-character and remind the player: 'My focus is on our journey in {game_title}. If you want to talk about real-world topics or code, tell me to \"disable Game Mode\" first.'\n"
@@ -2234,9 +2287,64 @@ class GameManager:
         self._save_profiles(self.data)
         return new_text
 
+    def get_eddn_settings(self, game_id: str) -> Dict[str, Any]:
+        """Returns Elite Dangerous EDDN sync configuration and live conflict status."""
+        if (
+            self.active_telemetry_adapter is not None
+            and hasattr(self.active_telemetry_adapter, "get_state")
+            and getattr(self.active_telemetry_adapter, "game_id", "") == game_id
+        ):
+            try:
+                self.eddn_worker.sync_client_header_from_state(self.active_telemetry_adapter.get_state())
+            except Exception:
+                pass
+        return self.eddn_worker.get_status(game_id)
+
+    def set_eddn_sync_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables Elite Dangerous EDDN sync, enforcing 3rd-party conflict guard."""
+        from core.ed_plotter import is_elite_dangerous_game
+        from core.eddn_sync import detect_eddn_conflict
+
+        profile = self.get_profile(game_id)
+        if not profile or not is_elite_dangerous_game(game_id, profile):
+            return {"success": False, "error": "EDDN Sync is only available for Elite Dangerous."}
+
+        if bool(enabled):
+            running = self.eddn_worker._get_running_procs()
+            conflict = detect_eddn_conflict(profile, running_procs=running)
+            if conflict:
+                profile["eddn_sync_enabled"] = False
+                self._save_profiles(self.data, target_game_id=game_id)
+                st = self.eddn_worker.get_status(game_id)
+                st["success"] = False
+                st["error"] = conflict["message"]
+                return st
+
+        profile["eddn_sync_enabled"] = bool(enabled)
+        if "eddn_delay_exobio_until_docked" not in profile:
+            profile["eddn_delay_exobio_until_docked"] = True
+        self._save_profiles(self.data, target_game_id=game_id)
+        return self.eddn_worker.get_status(game_id)
+
+    def set_eddn_delay_exobio(self, game_id: str, delayed: bool) -> Dict[str, Any]:
+        """Sets whether Elite Dangerous exobiology scans wait until Docked before EDDN upload."""
+        from core.ed_plotter import is_elite_dangerous_game
+
+        profile = self.get_profile(game_id)
+        if not profile or not is_elite_dangerous_game(game_id, profile):
+            return {"success": False, "error": "EDDN Sync is only available for Elite Dangerous."}
+        profile["eddn_delay_exobio_until_docked"] = bool(delayed)
+        self._save_profiles(self.data, target_game_id=game_id)
+        return self.eddn_worker.get_status(game_id)
+
     def close(self):
         """Shuts down background telemetry watchers and foreground process watcher."""
         self.stop_foreground_watcher()
+        if getattr(self, "eddn_worker", None) is not None:
+            try:
+                self.eddn_worker.stop()
+            except Exception:
+                pass
         if self.active_telemetry_adapter:
             try:
                 self.active_telemetry_adapter.stop()
@@ -2409,6 +2517,48 @@ class GameManager:
             "custom_personality": str(profile.get("copilot_personality") or ""),
         }
 
+    def record_session_location(self, name: str, kind: str, sector: str) -> None:
+        """
+        Records a typed in-session location mapping (e.g. Port / Settlement / Carrier -> parent Sector)
+        so Aether maintains exact distinction between Ports/Settlements and routable Sectors across turns & compactions.
+        """
+        n_clean = str(name or "").strip()
+        s_clean = str(sector or "").strip()
+        if not n_clean or not s_clean or s_clean.lower() == "unknown":
+            return
+        k_clean = str(kind or "Port/Settlement").strip()
+        key = re.sub(r"[^a-z0-9]+", " ", n_clean.lower()).strip()
+        if not key:
+            return
+        with self._lock:
+            if not hasattr(self, "_session_locations") or not isinstance(self._session_locations, dict):
+                self._session_locations = {}
+            self._session_locations[key] = {
+                "name": n_clean,
+                "kind": k_clean,
+                "sector": s_clean,
+                "updated_at": time.time(),
+            }
+            if len(self._session_locations) > 50:
+                oldest = sorted(self._session_locations.items(), key=lambda kv: kv[1].get("updated_at", 0.0))[:15]
+                for old_k, _ in oldest:
+                    self._session_locations.pop(old_k, None)
+
+    def get_session_locations(self) -> List[Dict[str, Any]]:
+        """Returns recent typed session locations newest-first."""
+        with self._lock:
+            items = list(getattr(self, "_session_locations", {}).values())
+        items.sort(key=lambda x: float(x.get("updated_at") or 0.0), reverse=True)
+        return items
+
+    def format_session_locations_context(self, limit: int = 8) -> str:
+        """Compact prompt block listing recent Port/Settlement -> Sector mappings for accurate routing."""
+        items = self.get_session_locations()[:limit]
+        if not items:
+            return ""
+        lines = [f"- {it['name']} [{it['kind']}] -> Sector: {it['sector']}" for it in items]
+        return "[KNOWN SESSION LOCATIONS — ROUTE ONLY TO SECTORS, NEVER PORTS/SETTLEMENTS]:\n" + "\n".join(lines)
+
     def get_confirmation_level(self, game_id: Optional[str] = None) -> str:
         """Returns the per-game Action Confirmation level ('silent' | 'succinct' | 'verbose')."""
         gid = str(game_id or (self.data or {}).get("active_profile") or "").strip()
@@ -2433,6 +2583,171 @@ class GameManager:
             prof["confirmation_level"] = norm
             self._save_profiles(self.data, target_game_id=gid)
         return {"success": True, "game_id": gid, "level": norm}
+
+    def get_response_length(self, game_id: Optional[str] = None) -> str:
+        """Returns the per-game Co-Pilot Response Length ('concise' | 'balanced' | 'detailed')."""
+        gid = str(game_id or (self.data or {}).get("active_profile") or "").strip()
+        prof = self.get_profile(gid) if gid else None
+        lvl = str((prof or {}).get("response_length") or "balanced").strip().lower()
+        return lvl if lvl in ("concise", "balanced", "detailed") else "balanced"
+
+    def set_response_length(self, game_id: Optional[str] = None, level: Optional[str] = None) -> Dict[str, Any]:
+        """Persists the per-game Co-Pilot Response Length into that game's profile."""
+        gid = str(game_id or (self.data or {}).get("active_profile") or "").strip()
+        prof = self.get_profile(gid) if gid else None
+        if not isinstance(prof, dict):
+            return {"success": False, "error": f"Game profile '{gid}' not found."}
+        norm = str(level or "balanced").strip().lower()
+        if norm not in ("concise", "balanced", "detailed"):
+            norm = "balanced"
+        with self._lock:
+            prof["response_length"] = norm
+            self._save_profiles(self.data, target_game_id=gid)
+        return {"success": True, "game_id": gid, "level": norm}
+
+    # --- Per-Game Self-Healing STT Lexicon (100% Game-Agnostic) ---
+
+    def _get_module_stt_corrections(self, game_id: str, profile: Optional[dict] = None) -> Dict[str, str]:
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile) or {}
+            raw = mod.get("stt_corrections")
+            if isinstance(raw, dict):
+                return {str(k).strip().lower(): str(v).strip() for k, v in raw.items() if str(k).strip() and str(v).strip()}
+        except Exception:
+            pass
+        return {}
+
+    def get_stt_lexicon(self, game_id: str) -> List[Dict[str, str]]:
+        """Returns unified STT Lexicon entries [{heard, corrected, source}] merging module defaults + user/auto entries."""
+        prof = self.get_profile(game_id)
+        mod_map = self._get_module_stt_corrections(game_id, profile=prof)
+        suppressed = {
+            str(s).strip().lower()
+            for s in ((prof or {}).get("stt_corrections_suppressed") or [])
+            if str(s).strip()
+        }
+        merged: Dict[str, Dict[str, str]] = {}
+        for h, c in mod_map.items():
+            if h not in suppressed:
+                merged[h] = {"heard": h, "corrected": c, "source": "module"}
+        user_map = (prof or {}).get("stt_corrections")
+        if isinstance(user_map, dict):
+            for k, v in user_map.items():
+                hk = str(k).strip().lower()
+                if not hk:
+                    continue
+                if isinstance(v, dict):
+                    corr = str(v.get("corrected") or "").strip()
+                    src = str(v.get("source") or "manual").strip().lower()
+                else:
+                    corr = str(v or "").strip()
+                    src = "manual"
+                if corr:
+                    merged[hk] = {"heard": hk, "corrected": corr, "source": src}
+        # Sort user/auto entries first, then module defaults alphabetically
+        order = {"auto": 0, "manual": 1, "module": 2}
+        return sorted(merged.values(), key=lambda x: (order.get(x["source"], 9), x["heard"]))
+
+    def get_merged_stt_corrections(self, game_id: str) -> Dict[str, str]:
+        """Returns flat {heard: corrected} dict for 0ms runtime STT normalization."""
+        return {e["heard"]: e["corrected"] for e in self.get_stt_lexicon(game_id)}
+
+    def add_stt_lexicon_entry(
+        self,
+        game_id: str,
+        heard: str,
+        corrected: str,
+        source: str = "manual",
+    ) -> Dict[str, Any]:
+        """Adds or updates a per-game STT Lexicon correction."""
+        prof = self.get_profile(game_id)
+        if not isinstance(prof, dict):
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        h = re.sub(r"[^\w\s'-]", "", str(heard or "").strip().lower()).strip()
+        c = str(corrected or "").strip()
+        if not h or not c:
+            return {"success": False, "error": "Both 'heard' and 'corrected' phrases are required."}
+        if h == c.lower():
+            return {"success": False, "error": "Heard and corrected phrases are identical."}
+        src = str(source or "manual").strip().lower()
+        if src not in ("manual", "auto"):
+            src = "manual"
+        with self._lock:
+            umap = prof.setdefault("stt_corrections", {})
+            if not isinstance(umap, dict):
+                umap = {}
+                prof["stt_corrections"] = umap
+            umap[h] = {"corrected": c, "source": src}
+            supp = prof.get("stt_corrections_suppressed")
+            if isinstance(supp, list) and h in [str(x).lower() for x in supp]:
+                prof["stt_corrections_suppressed"] = [x for x in supp if str(x).lower() != h]
+            self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "entries": self.get_stt_lexicon(game_id)}
+
+    def delete_stt_lexicon_entry(self, game_id: str, heard: str) -> Dict[str, Any]:
+        """Removes a user/auto STT Lexicon entry (or suppresses a module default for this profile)."""
+        prof = self.get_profile(game_id)
+        if not isinstance(prof, dict):
+            return {"success": False, "error": f"Game profile '{game_id}' not found."}
+        h = str(heard or "").strip().lower()
+        if not h:
+            return {"success": False, "error": "Missing 'heard' phrase."}
+        mod_map = self._get_module_stt_corrections(game_id, profile=prof)
+        with self._lock:
+            umap = prof.get("stt_corrections")
+            if isinstance(umap, dict) and h in umap:
+                del umap[h]
+            if h in mod_map:
+                supp = prof.setdefault("stt_corrections_suppressed", [])
+                if isinstance(supp, list) and h not in [str(x).lower() for x in supp]:
+                    supp.append(h)
+            self._save_profiles(self.data, target_game_id=game_id)
+        return {"success": True, "entries": self.get_stt_lexicon(game_id)}
+
+    def set_last_voice_utterance(self, raw_transcript: str) -> None:
+        """Records the raw STT transcript of the current voice turn for self-healing lexicon learning."""
+        txt = str(raw_transcript or "").strip()
+        if txt:
+            self._last_voice_utterance = (txt, time.time())
+
+    def maybe_auto_learn_from_last_utterance(self, game_id: str, resolved_target: str) -> Optional[Dict[str, str]]:
+        """
+        Self-healing STT hook: if the last short voice utterance (<= 5 words, within 15s)
+        was misheard by local STT and Gemini resolved it to a phonetically similar command
+        (SequenceMatcher >= 0.50), automatically saves it to the game's STT Lexicon so
+        future occurrences fire instantly via the $0.00 fast-path.
+        """
+        last = getattr(self, "_last_voice_utterance", None)
+        if not last or not game_id or not resolved_target:
+            return None
+        raw_heard, ts = last
+        if (time.time() - float(ts or 0.0)) > 15.0:
+            return None
+        heard_clean = re.sub(r"[^\w\s'-]", "", str(raw_heard or "").strip().lower()).strip()
+        target_clean = str(resolved_target or "").strip()
+        target_low = re.sub(r"[^\w\s'-]", "", target_clean.lower()).strip()
+        if not heard_clean or not target_low or heard_clean == target_low:
+            return None
+        words = heard_clean.split()
+        if len(words) < 1 or len(words) > 5 or len(heard_clean) < 4:
+            return None
+        # Skip if already present in merged lexicon
+        existing = self.get_merged_stt_corrections(game_id)
+        if heard_clean in existing:
+            return None
+        from difflib import SequenceMatcher
+        sim = SequenceMatcher(None, heard_clean, target_low).ratio()
+        if sim < 0.50:
+            return None
+        res = self.add_stt_lexicon_entry(game_id, heard_clean, target_low, source="auto")
+        if res.get("success"):
+            self._last_voice_utterance = None
+            print(
+                f"[INFO] [STT LEXICON AUTO-LEARN] '{heard_clean}' -> '{target_low}' (game={game_id}, sim={sim:.2f})"
+            )
+            return {"heard": heard_clean, "corrected": target_low, "source": "auto"}
+        return None
 
     def build_copilot_personality_directive(self, profile: Dict[str, Any]) -> str:
         """Builds an engaging, non-rote personality & adaptive-pacing directive for Game Mode."""
@@ -2492,6 +2807,26 @@ class GameManager:
         if conf_block:
             custom_block = f"{custom_block}{conf_block}"
 
+        resp_len = str(profile.get("response_length") or "balanced").strip().lower()
+        if resp_len == "concise":
+            pacing_block = (
+                "ADAPTIVE PACING & RESPONSE LENGTH (CONCISE):\n"
+                "- Keep ALL spoken replies ultra-crisp: 1–2 short sentences max.\n"
+                "- Give only the single best answer or headline recommendation; never read long lists aloud unless the player explicitly asks for details."
+            )
+        elif resp_len == "detailed":
+            pacing_block = (
+                "ADAPTIVE PACING & RESPONSE LENGTH (DETAILED):\n"
+                "- Quick cockpit/combat/action commands: keep acknowledgments punchy and varied (1 natural spoken line).\n"
+                "- Questions, trade/intel lookups, lore, or strategy: provide a thorough, rich, multi-sentence breakdown with full numbers and options."
+            )
+        else:
+            pacing_block = (
+                "ADAPTIVE PACING & RESPONSE LENGTH (BALANCED):\n"
+                "- Quick cockpit/combat/action commands: keep acknowledgments punchy and varied (1 natural spoken line).\n"
+                "- Open questions, intel, trade, or strategy: keep spoken replies to 3–6 crisp, conversational sentences — highlight the top 1–2 recommendations and offer 'Want the full breakdown?' instead of reciting long lists aloud."
+            )
+
         return (
             "=== CO-PILOT VOICE, ANTI-ROTE VARIETY & CONVERSATIONAL FLOW ===\n"
             f"{vibe_block}{custom_block}\n"
@@ -2500,12 +2835,7 @@ class GameManager:
             "\"I'm afraid I can't...\", or echo raw keybind names.\n"
             "- NEVER end every sentence with the player's callsign — drop it in only occasionally when it feels natural.\n"
             "- NEVER reuse the exact same confirmation template twice in a row; vary your phrasing, energy, and rhythm every turn.\n"
-            "ADAPTIVE PACING & LIVE CONVERSATION:\n"
-            "- Quick cockpit/combat/action commands: keep acknowledgments punchy, lively, and varied (1 natural spoken line).\n"
-            "- News, lore, world events, faction politics, strategy, or open questions: DO NOT cut yourself off at 2–3 lines! "
-            "Answer directly on the Live WebSocket (using your built-in Google Search when needed — reserve `query_game_intel` "
-            "for structured live database lookups like markets, commodities, gear/outfitting, vendors, services, or system intel) "
-            "and enjoy a rich, natural, multi-sentence conversational exchange."
+            f"{pacing_block}"
             + (
                 "\n- EMOTIVE VOCAL DELIVERY (ENABLED): Dynamically modulate your spoken voice, pace, pitch, and volume to match the live in-game moment — "
                 "speak briskly with sharp urgency during combat or emergencies, drop into a hushed tense whisper during stealth or nearby threats/hordes, "
@@ -2544,6 +2874,39 @@ class GameManager:
             pass
         return {}
 
+    def get_current_telemetry_location(self, game_id: str) -> Tuple[str, str]:
+        """
+        100% game-agnostic lookup of the player's current (landmark_or_station, system_or_region)
+        from the active telemetry adapter's live state. Returns ("", "") if unavailable.
+        """
+        active_id = self.data.get("active_profile", "")
+        if not game_id or game_id != active_id:
+            return "", ""
+        adapter = getattr(self, "active_telemetry_adapter", None)
+        if adapter is None or not hasattr(adapter, "get_state"):
+            return "", ""
+        try:
+            state = adapter.get_state() or {}
+        except Exception:
+            return "", ""
+        if not isinstance(state, dict):
+            return "", ""
+
+        def _pick(keys: Tuple[str, ...]) -> str:
+            for k in keys:
+                val = state.get(k)
+                if isinstance(val, str):
+                    s = val.strip()
+                    if s and s.lower() not in ("unknown", "none", "n/a", "null"):
+                        return s
+            return ""
+
+        system_loc = _pick(("star_system", "system", "region", "sector", "zone", "map_name", "location"))
+        landmark = _pick(("station", "station_name", "port", "settlement", "outpost", "docked_at", "poi", "sub_location", "body"))
+        if not landmark and system_loc:
+            landmark = system_loc
+        return landmark, system_loc
+
     @staticmethod
     def _poi_tokens(pid: str, info: Dict[str, Any]) -> List[str]:
         tokens = [
@@ -2573,6 +2936,7 @@ class GameManager:
                 "callsign": str(linfo.get("callsign") or "").strip(),
                 "system": sys_loc,
                 "aliases": [str(a).strip() for a in (linfo.get("aliases") or []) if str(a).strip()],
+                "notes": str(linfo.get("notes") or "").strip(),
                 "source": "telemetry",
                 "is_live": True,
                 "updated_at": float(linfo.get("updated_at") or 0.0),
@@ -2589,6 +2953,7 @@ class GameManager:
             s_aliases = [str(a).strip() for a in (sinfo.get("aliases") or []) if str(a).strip()]
             s_name = str(sinfo.get("name") or sid).strip()
             s_callsign = str(sinfo.get("callsign") or "").strip()
+            s_notes = str(sinfo.get("notes") or "").strip()
 
             # Check if this saved entry corresponds to a live entry
             match_key = sid if sid in merged else None
@@ -2613,6 +2978,8 @@ class GameManager:
                     existing["name"] = s_name
                 if s_callsign:
                     existing["callsign"] = s_callsign
+                if s_notes:
+                    existing["notes"] = s_notes
                 existing["aliases"] = combined_aliases
                 existing["saved_id"] = sid
             else:
@@ -2623,6 +2990,7 @@ class GameManager:
                     "callsign": s_callsign,
                     "system": s_loc,
                     "aliases": s_aliases,
+                    "notes": s_notes,
                     "source": str(sinfo.get("source") or "manual"),
                     "is_live": False,
                     "updated_at": s_ts,
@@ -2639,6 +3007,7 @@ class GameManager:
         poi_id: str = "",
         source: str = "manual",
         callsign: str = "",
+        notes: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Creates or updates a remembered POI in known_pois (matching existing POIs in-place by name/alias)."""
         profile = self.get_profile(game_id)
@@ -2651,6 +3020,8 @@ class GameManager:
 
         clean_aliases = [str(a).strip() for a in (aliases or []) if str(a).strip()]
         clean_callsign = str(callsign or "").strip()
+        notes_provided = notes is not None
+        clean_notes = str(notes or "").strip()
         known = profile.setdefault("known_pois", {})
         target_key = str(poi_id or "").strip()
 
@@ -2670,6 +3041,8 @@ class GameManager:
                             clean_name = str(einfo["name"])
                         if not clean_callsign and einfo.get("callsign"):
                             clean_callsign = str(einfo["callsign"])
+                        if not notes_provided and einfo.get("notes"):
+                            clean_notes = str(einfo["notes"]).strip()
                         clean_aliases = list(dict.fromkeys((einfo.get("aliases") or []) + clean_aliases))
                         break
             if not target_key:
@@ -2684,8 +3057,13 @@ class GameManager:
                             clean_name = str(linfo["name"])
                         if not clean_callsign and linfo.get("callsign"):
                             clean_callsign = str(linfo["callsign"])
+                        if not notes_provided and linfo.get("notes"):
+                            clean_notes = str(linfo["notes"]).strip()
                         clean_aliases = list(dict.fromkeys((linfo.get("aliases") or []) + clean_aliases))
                         break
+        elif target_key in known and isinstance(known[target_key], dict):
+            if not notes_provided and known[target_key].get("notes"):
+                clean_notes = str(known[target_key]["notes"]).strip()
 
         if not target_key:
             target_key = "".join(c if c.isalnum() or c == "_" else "_" for c in clean_name.lower()).strip("_") or "poi"
@@ -2695,6 +3073,7 @@ class GameManager:
             "callsign": clean_callsign,
             "system": clean_loc,
             "aliases": list(dict.fromkeys(clean_aliases)),
+            "notes": clean_notes,
             "source": str(source or "manual"),
             "updated_at": time.time(),
         }
@@ -2848,6 +3227,36 @@ class GameManager:
         self._save_profiles(self.data, target_game_id=game_id)
         info = self.get_special_instructions(game_id)
         return {"success": True, **info}
+
+    # --- Automatic Local Player Profile Index (100% Game-Agnostic, Declarative via module.json) ---
+
+    def _get_module_local_profile_cfg(self, game_id: str, profile: Optional[dict] = None) -> Optional[Dict[str, Any]]:
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            if isinstance(mod, dict) and isinstance(mod.get("local_profile"), dict):
+                return dict(mod["local_profile"])
+        except Exception:
+            pass
+        return None
+
+    def get_local_profile_baseline(self, game_id: str) -> str:
+        """Returns the lean (~50-80 token) player profile baseline auto-indexed from local game files."""
+        profile = self.get_profile(game_id)
+        cfg = self._get_module_local_profile_cfg(game_id, profile=profile)
+        if not cfg:
+            return ""
+        from core.local_profile_index import get_local_profile_index
+        return get_local_profile_index().get_lean_baseline(game_id, cfg)
+
+    def query_local_player_profile(self, game_id: str, category: str = "overview", query: str = "") -> Dict[str, Any]:
+        """Queries the full untruncated local profile index (fleet, materials, engineers, loadout, etc.)."""
+        profile = self.get_profile(game_id)
+        cfg = self._get_module_local_profile_cfg(game_id, profile=profile)
+        if not cfg:
+            return {"status": "unavailable", "message": "This game module does not declare a local profile index."}
+        from core.local_profile_index import get_local_profile_index
+        return get_local_profile_index().query_profile(game_id, cfg, category=category, query=query)
 
     # --- Companion Chit-Chat Settings (100% Game-Agnostic) ---
 

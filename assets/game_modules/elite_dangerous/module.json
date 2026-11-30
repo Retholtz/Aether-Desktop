@@ -12,6 +12,92 @@
   ],
   "universe_name": "Milky Way",
   "default_callsign": "Commander",
+  "local_profile": {
+    "source_type": "jsonl_glob",
+    "paths": [
+      "%USERPROFILE%\\Saved Games\\Frontier Developments\\Elite Dangerous\\Journal.*.log"
+    ],
+    "max_files": 60,
+    "baseline_extractors": [
+      {
+        "event": "LoadGame",
+        "label": "Commander & Active Ship",
+        "template": "CMDR {Commander} — {Ship_Localised|Ship} \"{ShipName}\" ({ShipIdent}), Credits: {Credits}"
+      },
+      {
+        "event": "Rank",
+        "label": "Ranks",
+        "field_labels": {
+          "Explore": "Exploration",
+          "Soldier": "Mercenary"
+        },
+        "rank_maps": {
+          "Combat": ["Harmless", "Mostly Harmless", "Novice", "Competent", "Expert", "Master", "Dangerous", "Deadly", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
+          "Trade": ["Penniless", "Mostly Penniless", "Peddler", "Dealer", "Merchant", "Broker", "Entrepreneur", "Tycoon", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
+          "Explore": ["Aimless", "Mostly Aimless", "Scout", "Surveyor", "Trailblazer", "Pathfinder", "Ranger", "Pioneer", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
+          "Exobiologist": ["Directionless", "Mostly Directionless", "Compiler", "Collector", "Cataloguer", "Taxonomist", "Ecologist", "Geneticist", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
+          "Soldier": ["Defenceless", "Mostly Defenceless", "Rookie", "Soldier", "Gunslinger", "Warrior", "Gladiator", "Deadeye", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
+          "CQC": ["Helpless", "Mostly Helpless", "Amateur", "Semi Professional", "Professional", "Champion", "Hero", "Legend", "Elite", "Elite I", "Elite II", "Elite III", "Elite IV", "Elite V"],
+          "Empire": ["None", "Outsider", "Serf", "Master", "Squire", "Knight", "Lord", "Baron", "Viscount", "Count", "Earl", "Marquis", "Duke", "Prince", "King"],
+          "Federation": ["None", "Recruit", "Cadet", "Midshipman", "Petty Officer", "Chief Petty Officer", "Warrant Officer", "Ensign", "Lieutenant", "Lt. Commander", "Post Commander", "Post Captain", "Rear Admiral", "Vice Admiral", "Admiral"]
+        }
+      },
+      {
+        "event": "SquadronStartup",
+        "label": "Squadron",
+        "template": "{SquadronName}"
+      },
+      {
+        "event": "Powerplay",
+        "label": "Powerplay",
+        "template": "{Power} (Rank {Rank})"
+      }
+    ],
+    "collections": {
+      "fleet": {
+        "aliases": ["ships", "hangar", "stored_ships", "vessels"],
+        "events": ["LoadGame", "StoredShips"],
+        "single_record_events": {
+          "LoadGame": "[ACTIVE SHIP] {Ship_Localised|Ship} \"{ShipName}\" ({ShipIdent})"
+        },
+        "list_fields": ["ShipsHere", "ShipsRemote"],
+        "item_template": "{ShipType_Localised|ShipType} \"{Name}\" — Location: {StarSystem|StationName}"
+      },
+      "engineers": {
+        "aliases": ["engineer", "engineering"],
+        "event": "EngineerProgress",
+        "list_fields": ["Engineers"],
+        "item_template": "{Engineer}: {Progress} (Grade {Rank})"
+      },
+      "materials": {
+        "aliases": ["mats", "raw", "manufactured", "encoded", "inventory"],
+        "event": "Materials",
+        "list_fields": ["Raw", "Manufactured", "Encoded"],
+        "item_template": "[{_group}] {Name_Localised|Name}: {Count}"
+      },
+      "loadout": {
+        "aliases": ["outfitting", "weapons", "hardpoints", "active_modules"],
+        "event": "Loadout",
+        "list_fields": ["Modules"],
+        "item_template": "{Slot}: {Item} ({EngineeringSummary})"
+      },
+      "stored_modules": {
+        "aliases": ["modules", "storage"],
+        "event": "StoredModules",
+        "list_fields": ["Items"],
+        "item_template": "{Name_Localised|Name} — {StarSystem} ({EngineerModifications})"
+      },
+      "carrier": {
+        "aliases": ["fleet_carrier", "fc"],
+        "event": "CarrierStats",
+        "template": "{Name} ({Callsign}) — Fuel: {FuelLevel}t, Docking: {DockingAccess}"
+      },
+      "reputation": {
+        "aliases": ["rep", "superpowers", "factions"],
+        "event": "Reputation"
+      }
+    }
+  },
   "special_instructions": "In order for Aether to complete Galaxy Map navigation cleanly, open Options -> General Controls -> Interface Mode and change UI Panel navigation keybinds:\n  W -> Up Arrow\n  S -> Down Arrow\n  A -> Left Arrow\n  D -> Right Arrow\n\n*** This resolves the redundant default keybind conflict between UI Interface Mode and Galaxy Camera Controls. After changing these in-game, click 'Scan / Sync Keybinds' on the Controls & Extensions tab. ***",
   "default_pois": [
     {
@@ -801,9 +887,10 @@
       "condition": "",
       "action_type": "ui_align_sweep",
       "skip_recipe_cache": true,
-      "action_label": "Fast 1-Shot Align & Refuel/Repair/Restock Sweep",
-      "description": "Presses Up immediately on dock, uses one quick low-res visual check to confirm which top icon is highlighted, aligns to Refuel (slot 0), and sweeps Space -> Right -> Space -> Right -> Space in ~3 seconds (never hits Enter Hangar; yields if mouse moves).",
-      "delay_ms": 900,
+      "skip_vision": false,
+      "action_label": "Fast 1-Shot Vision Align & Refuel/Repair/Restock Sweep",
+      "description": "Presses Up on dock, uses one fast full-frame low-res Vision check (works across all resolutions, ultrawides, and VR) to verify which top icon is highlighted, aligns cleanly to Refuel (slot 0), sweeps Space -> Right -> Space -> Right -> Space, and parks cursor back on Refuel.",
+      "delay_ms": 450,
       "cooldown_sec": 20,
       "enabled": false,
       "pre_keys": [
@@ -823,12 +910,15 @@
         "right",
         "space",
         "right",
-        "space"
+        "space",
+        "left",
+        "left"
       ],
       "row_description": "top station service icon row (above Starport/Construction Services)",
-      "pre_wait_ms": 220,
+      "pre_wait_ms": 180,
       "arrow_interval_ms": 200,
-      "space_dwell_ms": 380
+      "space_dwell_ms": 350,
+      "space_hold_ms": 250
     },
     {
       "id": "auto_trade_check_on_route",
@@ -909,10 +999,10 @@
       "name": "Auto Launch Heat Sink",
       "event": "HeatWarning",
       "event_label": "Heat Critical (>90%)",
-      "condition": "",
+      "condition": "state.has_heatsink",
       "action_type": "keybind",
       "action_label": "Launch Heat Sink",
-      "description": "Automatically deploys a heat sink when ship heat reaches critical warning threshold (12s cooldown to avoid double-firing).",
+      "description": "Automatically deploys a heat sink when ship heat reaches critical warning threshold — only fires if a Heat Sink Launcher is installed (12s cooldown to avoid double-firing).",
       "phrase": "deploy heat sink",
       "delay_ms": 0,
       "cooldown_sec": 12,
@@ -951,10 +1041,10 @@
       "name": "Shields Down Tactical Callout",
       "event": "ShieldState",
       "event_label": "Shields Down / Restored",
-      "condition": "!state.shields_up",
+      "condition": "!state.shields_up and state.has_shield_generator",
       "action_type": "speak",
       "action_label": "Urgent Shields-Down Callout",
-      "description": "Delivers an immediate in-character warning when your shields collapse.",
+      "description": "Delivers an immediate in-character warning when your shields collapse — only fires if a Shield Generator is installed on your ship.",
       "speak_text": "Shields just dropped — watch your hull and take evasive maneuvers!",
       "delay_ms": 0,
       "cooldown_sec": 15,
@@ -1373,6 +1463,8 @@
       "HyperSuperCombination": {
         "phrase": "frame shift drive",
         "description": "Toggle Frame Shift Drive",
+        "condition": "!state.fsd_charging and !state.fsd_jump",
+        "condition_skip_ack": "Commander, the Frame Shift Drive is already spooling up!",
         "aliases": [
           "engage fsd",
           "engage frame shift drive",
@@ -1389,6 +1481,8 @@
       "Supercruise": {
         "phrase": "enter supercruise",
         "description": "Toggle Supercruise",
+        "condition": "!state.fsd_charging and !state.fsd_jump",
+        "condition_skip_ack": "Commander, the Frame Shift Drive is already spooling up!",
         "aliases": [
           "supercruise",
           "engage supercruise"
@@ -1920,7 +2014,7 @@
       "url": "https://spansh.co.uk/api/stations/search",
       "timeout_sec": 12.0,
       "max_results": 8,
-      "fallback_to_web_search": true,
+      "fallback_to_web_search": false,
       "results_path": "results",
       "market_list_path": "market",
       "item_name_field": "commodity",
@@ -2267,6 +2361,13 @@
               "power": "Power"
             }
           },
+          "has_shield_generator": {
+            "path": "Modules",
+            "item_field": "Item",
+            "contains_any": [
+              "shieldgenerator"
+            ]
+          },
           "has_fuel_scoop": {
             "path": "Modules",
             "item_field": "Item",
@@ -2387,6 +2488,31 @@
     "event_handlers": [
       {
         "events": [
+          "Fileheader"
+        ],
+        "set_state": {
+          "gameversion": "gameversion",
+          "gamebuild": "build",
+          "odyssey": "Odyssey",
+          "horizons": "Horizons"
+        }
+      },
+      {
+        "events": [
+          "LoadGame"
+        ],
+        "set_state": {
+          "gameversion": "gameversion",
+          "gamebuild": "build",
+          "odyssey": "Odyssey",
+          "horizons": "Horizons",
+          "credits": "Credits",
+          "ship_type": "Ship",
+          "ship_name": "ShipName"
+        }
+      },
+      {
+        "events": [
           "CrewAssign",
           "CrewHire"
         ],
@@ -2406,6 +2532,7 @@
         ],
         "set_state": {
           "star_system": "StarSystem",
+          "system_address": "SystemAddress",
           "body": "Body",
           "docked": {
             "path": "Docked",
@@ -2858,9 +2985,25 @@
           "label": "Cargo Scoop",
           "on": "OPEN",
           "off": "CLOSED"
+        },
+        "night_vision": {
+          "label": "Night Vision",
+          "on": "ON",
+          "off": "OFF"
+        },
+        "lights_on": {
+          "label": "Ship Lights",
+          "on": "ON",
+          "off": "OFF"
+        },
+        "silent_running": {
+          "label": "Silent Running",
+          "on": "ON",
+          "off": "OFF"
         }
       },
       "capability_labels": {
+        "has_shield_generator": "Shield Generator",
         "has_fuel_scoop": "Fuel Scoop",
         "has_fighter_bay": "Fighter Bay (SLF)",
         "has_srv_bay": "SRV Hangar",
@@ -3040,6 +3183,8 @@
   "ui_capabilities": {
     "economy_mode": true,
     "multiple_main_characters": true,
+    "plotter_tab": true,
+    "eddn_sync": true,
     "chat_window": [
       "player",
       "squadron",
@@ -3059,5 +3204,16 @@
     "label": "GalNet News",
     "format": "drupal_jsonapi",
     "url": "https://cms.zaonce.net/en-GB/jsonapi/node/galnet_article?sort=-published_at&page[limit]=8"
+  },
+  "stt_corrections": {
+    "engaged super cruise": "engage supercruise",
+    "engaged supercruise": "engage supercruise",
+    "engage super cruise": "engage supercruise",
+    "super cruise": "supercruise",
+    "friendship drive": "frame shift drive",
+    "frame shift drives": "frame shift drive",
+    "frameshift drive": "frame shift drive",
+    "hard points": "hardpoints",
+    "heat sink": "heatsink"
   }
 }

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Aether Desktop</title>
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=7">
   <link rel="stylesheet" href="roleplay.css?v=1">
 </head>
 <body>
@@ -204,11 +204,17 @@
                 <button type="button" class="game-subtab-btn" data-game-subtab="intel" role="tab" aria-selected="false">
                   🧭 POIs &amp; Intel
                 </button>
+                <button type="button" class="game-subtab-btn hidden" id="btn-game-subtab-plotter" data-game-subtab="plotter" role="tab" aria-selected="false">
+                  🛰️ Plotter
+                </button>
                 <button type="button" class="game-subtab-btn" data-game-subtab="controls" role="tab" aria-selected="false">
                   ⚡ Controls &amp; Extensions
                 </button>
                 <button type="button" class="game-subtab-btn" data-game-subtab="memory" role="tab" aria-selected="false">
                   🧠 Memory
+                </button>
+                <button type="button" class="game-subtab-btn" data-game-subtab="lexicon" role="tab" aria-selected="false">
+                  🗣️ STT Lexicon
                 </button>
               </div>
 
@@ -317,6 +323,24 @@
                       <span id="confirmation-level-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
                     </div>
 
+                    <!-- Per-Game Co-Pilot Response Length -->
+                    <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 8px; padding-top: 10px; border-top: 1px solid rgba(148, 163, 184, 0.12); width: 100%;">
+                      <span class="game-setting-label" style="min-width: auto;" title="Controls how detailed Aether's spoken conversational replies are for questions, trade/intel lookups, and strategy.">Response Length:</span>
+                      <label class="game-multi-char-label" for="radio-game-resplen-concise" title="Concise: 1–2 short spoken sentences max — headline answer only.">
+                        <input type="radio" name="gameResponseLength" id="radio-game-resplen-concise" value="concise" />
+                        <span>⚡ Concise</span>
+                      </label>
+                      <label class="game-multi-char-label" for="radio-game-resplen-balanced" title="Balanced: 3–6 crisp spoken sentences highlighting the top 1–2 recommendations and offering details on request.">
+                        <input type="radio" name="gameResponseLength" id="radio-game-resplen-balanced" value="balanced" checked />
+                        <span>⚖️ Balanced</span>
+                      </label>
+                      <label class="game-multi-char-label" for="radio-game-resplen-detailed" title="Detailed: full multi-paragraph breakdown with all options and numbers.">
+                        <input type="radio" name="gameResponseLength" id="radio-game-resplen-detailed" value="detailed" />
+                        <span>📖 Detailed</span>
+                      </label>
+                      <span id="response-length-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
+                    </div>
+
                     <!-- Companion Chit-Chat Controls -->
                     <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 8px; padding-top: 10px; border-top: 1px solid rgba(148, 163, 184, 0.12); width: 100%;">
                       <div class="game-setting-field">
@@ -389,6 +413,24 @@
                         <input type="checkbox" id="chk-game-chat-translate" checked />
                         <span>🌍 Translate to English</span>
                       </label>
+                    </div>
+
+                    <!-- Elite Dangerous EDDN Sync Section (Strictly Scoped to Elite Dangerous) -->
+                    <div id="game-eddn-sync-section" class="hidden" style="width: 100%;">
+                      <hr class="game-settings-divider" />
+                      <div id="game-eddn-sync-row" style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; width: 100%;">
+                        <span class="game-setting-label" style="min-width: auto;" title="Upload sanitized exploration, market, and exobiology journal telemetry to the Elite Dangerous Data Network (EDDN).">EDDN Sync:</span>
+                        <label class="game-multi-char-label" id="lbl-game-eddn-sync" for="chk-game-eddn-sync" title="Enable live EDDN uploads from Aether (do not enable if another EDDN uploader is active).">
+                          <input type="checkbox" id="chk-game-eddn-sync" />
+                          <span>EDDN Sync</span>
+                        </label>
+                        <label class="game-multi-char-label eddn-option-disabled" id="lbl-game-eddn-delay-exobio" for="chk-game-eddn-delay-exobio" title="Queues Scan, FSSBodySignals, and ScanOrganic payloads locally until you dock at a station/carrier so first-discovery/footfall data stays private until turned in.">
+                          <input type="checkbox" id="chk-game-eddn-delay-exobio" checked disabled />
+                          <span>Delay Exobiology Sync Until Docked (Recommended)</span>
+                        </label>
+                        <span id="eddn-sync-conflict-note" class="eddn-conflict-note hidden"></span>
+                        <span id="eddn-sync-save-status" class="field-hint" style="font-size: 0.74rem;"></span>
+                      </div>
                     </div>
                   </div>
                 </section>
@@ -487,6 +529,167 @@
                       <!-- Dynamically populated -->
                     </tbody>
                   </table>
+                </section>
+              </div>
+
+              <!-- ========================================================= -->
+              <!-- SUB-TAB: ELITE DANGEROUS PLOTTER (STRICTLY SCOPED)        -->
+              <!-- ========================================================= -->
+              <div id="game-subtab-plotter" class="game-subtab-pane hidden">
+                <!-- Shared Plotter Header & Route State Bar -->
+                <section class="game-card plotter-status-bar" id="card-plotter-status">
+                  <div class="plotter-status-grid">
+                    <div class="plotter-status-block">
+                      <div class="plotter-status-label">CURRENT LOCATION</div>
+                      <div class="plotter-status-value" id="plotter-current-location">Unknown</div>
+                      <div class="plotter-status-sub" id="plotter-ship-specs">Waiting for ship telemetry...</div>
+                    </div>
+                    <div class="plotter-status-block">
+                      <div class="plotter-status-label">ACTIVE AUTOPILOT TARGET</div>
+                      <div class="plotter-status-value">
+                        <span id="plotter-active-owner" class="badge-status badge-offline">None</span>
+                        <code id="plotter-active-next-hop" style="margin-left: 6px; font-size: 0.85rem;">—</code>
+                      </div>
+                    </div>
+                    <div class="plotter-quick-actions">
+                      <button type="button" id="btn-plotter-copy-next" class="btn-primary-sm" title="Copy the next pending hop system name to clipboard">📋 Copy Next Hop</button>
+                      <button type="button" id="btn-plotter-skip-hop" class="btn-secondary-sm" title="Mark the current hop completed and advance to the next hop">⏭ Skip Hop</button>
+                      <button type="button" id="btn-plotter-clear-active" class="btn-danger-sm" title="Clear the currently active autopilot route">✕ Clear Active Route</button>
+                    </div>
+                  </div>
+                </section>
+
+                <!-- Section A: NEUTRON SUPERHIGHWAY -->
+                <section class="game-card plotter-accordion" id="plotter-card-neutron" data-plotter-section="neutron" style="margin-top: 14px;">
+                  <div class="plotter-accordion-header" id="plotter-header-neutron" role="button" tabindex="0" aria-expanded="true">
+                    <div class="plotter-header-left">
+                      <span class="plotter-accordion-chevron" id="plotter-chevron-neutron">▾</span>
+                      <div>
+                        <div class="plotter-title-row">
+                          <h3>⚡ NEUTRON SUPERHIGHWAY</h3>
+                          <span class="plotter-subtitle">Long-range FSD supercharge routing</span>
+                        </div>
+                        <div class="plotter-summary-pill hidden" id="plotter-summary-neutron"></div>
+                      </div>
+                    </div>
+                    <div class="plotter-header-actions" id="plotter-actions-neutron">
+                      <span class="plotter-active-badge hidden" id="plotter-badge-active-neutron">ACTIVE ROUTE</span>
+                      <button type="button" class="btn-secondary-sm hidden" id="btn-set-active-neutron">Set Active</button>
+                      <button type="button" class="btn-danger-sm hidden" id="btn-clear-neutron">Clear</button>
+                    </div>
+                  </div>
+                  <div class="plotter-accordion-body" id="plotter-body-neutron">
+                    <div class="plotter-meta-strip" id="plotter-meta-neutron">
+                      <span>No Neutron Superhighway route plotted. Ask Aether: <em>"Plot a neutron route to Colonia"</em>.</span>
+                    </div>
+                    <table class="game-table plotter-table" id="table-plotter-neutron">
+                      <thead>
+                        <tr>
+                          <th style="width: 82px;">Status</th>
+                          <th>System Name</th>
+                          <th style="width: 170px;">Star Type</th>
+                          <th style="width: 130px;">Jump Dist (LY)</th>
+                          <th style="width: 130px;">Remaining (LY)</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-plotter-neutron">
+                        <tr><td colspan="5" class="plotter-empty-cell">No route plotted yet.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <!-- Section B: CARGO VECTOR -->
+                <section class="game-card plotter-accordion" id="plotter-card-cargo" data-plotter-section="cargo" style="margin-top: 14px;">
+                  <div class="plotter-accordion-header" id="plotter-header-cargo" role="button" tabindex="0" aria-expanded="true">
+                    <div class="plotter-header-left">
+                      <span class="plotter-accordion-chevron" id="plotter-chevron-cargo">▾</span>
+                      <div>
+                        <div class="plotter-title-row">
+                          <h3>📦 CARGO VECTOR</h3>
+                          <span class="plotter-subtitle">Trade Route Planner</span>
+                        </div>
+                        <div class="plotter-summary-pill hidden" id="plotter-summary-cargo"></div>
+                      </div>
+                    </div>
+                    <div class="plotter-header-actions" id="plotter-actions-cargo">
+                      <span class="plotter-active-badge hidden" id="plotter-badge-active-cargo">ACTIVE ROUTE</span>
+                      <button type="button" class="btn-secondary-sm hidden" id="btn-set-active-cargo">Set Active</button>
+                      <button type="button" class="btn-danger-sm hidden" id="btn-clear-cargo">Clear</button>
+                    </div>
+                  </div>
+                  <div class="plotter-accordion-body" id="plotter-body-cargo">
+                    <div class="plotter-toolbar">
+                      <div class="plotter-segmented-group" id="cargo-facility-filter-group" role="radiogroup" aria-label="Cargo Facility Filter">
+                        <button type="button" class="plotter-seg-btn" data-cargo-filter="ports_only">Ports Only</button>
+                        <button type="button" class="plotter-seg-btn active" data-cargo-filter="ports_and_settlements">Ports &amp; Settlements</button>
+                        <button type="button" class="plotter-seg-btn" data-cargo-filter="settlements_only">Settlements Only</button>
+                      </div>
+                    </div>
+                    <div class="plotter-meta-strip" id="plotter-meta-cargo">
+                      <span>No Cargo Vector trade route plotted. Ask Aether: <em>"Plot a 5-hop cargo trade route"</em>.</span>
+                    </div>
+                    <table class="game-table plotter-table" id="table-plotter-cargo">
+                      <thead>
+                        <tr>
+                          <th style="width: 82px;">Status</th>
+                          <th>System</th>
+                          <th>Station / Settlement</th>
+                          <th>Buy Manifest</th>
+                          <th style="width: 140px;">Est. Profit</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-plotter-cargo">
+                        <tr><td colspan="5" class="plotter-empty-cell">No trade route plotted yet.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+
+                <!-- Section C: XENO-SURVEY -->
+                <section class="game-card plotter-accordion" id="plotter-card-xeno" data-plotter-section="xeno" style="margin-top: 14px;">
+                  <div class="plotter-accordion-header" id="plotter-header-xeno" role="button" tabindex="0" aria-expanded="true">
+                    <div class="plotter-header-left">
+                      <span class="plotter-accordion-chevron" id="plotter-chevron-xeno">▾</span>
+                      <div>
+                        <div class="plotter-title-row">
+                          <h3>🧬 XENO-SURVEY</h3>
+                          <span class="plotter-subtitle">Exobiology Plotter</span>
+                        </div>
+                        <div class="plotter-summary-pill hidden" id="plotter-summary-xeno"></div>
+                      </div>
+                    </div>
+                    <div class="plotter-header-actions" id="plotter-actions-xeno">
+                      <span class="plotter-active-badge hidden" id="plotter-badge-active-xeno">ACTIVE ROUTE</span>
+                      <button type="button" class="btn-secondary-sm hidden" id="btn-set-active-xeno">Set Active</button>
+                      <button type="button" class="btn-danger-sm hidden" id="btn-clear-xeno">Clear</button>
+                    </div>
+                  </div>
+                  <div class="plotter-accordion-body" id="plotter-body-xeno">
+                    <div class="plotter-toolbar">
+                      <label class="game-multi-char-label" for="chk-xeno-high-payout" title="Filter out low-value biologicals below 7,000,000 Cr.">
+                        <input type="checkbox" id="chk-xeno-high-payout" checked />
+                        <span>High Payout Only (&ge; 7M Cr)</span>
+                      </label>
+                    </div>
+                    <div class="plotter-meta-strip" id="plotter-meta-xeno">
+                      <span>No Xeno-Survey route plotted. Ask Aether: <em>"Plot an exobiology survey route"</em>.</span>
+                    </div>
+                    <table class="game-table plotter-table" id="table-plotter-xeno">
+                      <thead>
+                        <tr>
+                          <th style="width: 82px;">Status</th>
+                          <th>System</th>
+                          <th style="width: 190px;">Planet / Body</th>
+                          <th>Target Exobiology &amp; Est. Payout</th>
+                          <th style="width: 96px;">Samples</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-plotter-xeno">
+                        <tr><td colspan="5" class="plotter-empty-cell">No exobiology survey plotted yet.</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
                 </section>
               </div>
 
@@ -652,6 +855,43 @@
                   </div>
                   <div id="game-memories-list" style="display: flex; flex-direction: column; gap: 8px;">
                     <!-- Dynamically populated -->
+                  </div>
+                </section>
+              </div>
+
+              <!-- ========================================================= -->
+              <!-- SUB-TAB 5: SELF-HEALING STT LEXICON                       -->
+              <!-- ========================================================= -->
+              <div id="game-subtab-lexicon" class="game-subtab-pane hidden">
+                <section class="game-card">
+                  <div class="game-card-header" style="margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                    <h3>🗣️ STT LEXICON (SELF-HEALING VOICE CORRECTIONS)</h3>
+                    <span id="stt-lexicon-count" class="field-hint" style="font-size: 0.78rem;"></span>
+                  </div>
+                  <p class="subtitle" style="margin-bottom: 12px; font-size: 0.8rem; color: var(--text-dim);">
+                    Fixes misheard local speech-to-text phrases in 0ms before fast-path matching. Aether also automatically learns new entries whenever a short misheard command gets resolved by the AI.
+                  </p>
+                  <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; align-items: center;">
+                    <input type="text" id="input-stt-lexicon-heard" class="hud-select" style="flex: 1; min-width: 180px;" placeholder="Misheard phrase (e.g. freemash drive)" autocomplete="off" />
+                    <span style="color: var(--text-dim); font-weight: 600;">→</span>
+                    <input type="text" id="input-stt-lexicon-corrected" class="hud-select" style="flex: 1; min-width: 180px;" placeholder="Corrected phrase (e.g. frame shift drive)" autocomplete="off" />
+                    <button type="button" id="btn-add-stt-lexicon" class="btn-primary-sm" style="padding: 6px 14px;">+ Add Entry</button>
+                  </div>
+                  <span id="stt-lexicon-error" class="field-hint" style="color: #f87171; display: none; margin-bottom: 8px;"></span>
+                  <div class="table-container" style="max-height: 480px; overflow-y: auto;">
+                    <table class="game-table" id="table-stt-lexicon" style="width: 100%;">
+                      <thead>
+                        <tr>
+                          <th style="width: 38%;">Heard Phrase</th>
+                          <th style="width: 38%;">Corrected To</th>
+                          <th style="width: 120px;">Source</th>
+                          <th style="width: 100px;">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tbody-stt-lexicon">
+                        <!-- Dynamically populated -->
+                      </tbody>
+                    </table>
                   </div>
                 </section>
               </div>
@@ -3675,11 +3915,37 @@
             <input type="checkbox" id="chk-companion-quiet-running" />
             <span>Quiet when running (stay passive and only speak when directly addressed)</span>
           </label>
+          <label id="lbl-companion-syncs-eddn" class="hidden" style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.84rem; color: var(--text-main);">
+            <input type="checkbox" id="chk-companion-syncs-eddn" />
+            <span>Syncs telemetry to EDDN</span>
+          </label>
         </div>
       </div>
       <div class="modal-footer">
         <button type="button" id="btn-cancel-add-companion" class="btn-secondary-sm" style="padding: 7px 16px;">Cancel</button>
         <button type="button" id="btn-confirm-add-companion" class="btn-primary-sm" style="padding: 7px 18px;">Add Program</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Confirm Enable EDDN Data Sync -->
+  <div id="modal-eddn-confirm" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width: 500px; width: 92%;">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span style="font-size: 1.2rem;">🛰️</span>
+          <h3 style="margin: 0; font-size: 1rem; color: var(--text-main);">Enable EDDN Data Sync?</h3>
+        </div>
+        <button type="button" class="modal-close-btn" id="btn-close-eddn-confirm-modal" title="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin: 0; color: var(--text-secondary); font-size: 0.88rem; line-height: 1.55;">
+          Please do not enable EDDN Sync if another companion program (such as EDMC, EDDiscovery, EDDI, or EDCoPilot) is already syncing your logs to the Elite Dangerous Data Network. Running multiple uploaders simultaneously creates duplicate galaxy submissions.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-cancel-eddn-confirm" class="btn-secondary-sm" style="padding: 7px 16px;">Cancel</button>
+        <button type="button" id="btn-confirm-enable-eddn" class="btn-primary-sm" style="padding: 7px 18px;">Enable EDDN Sync</button>
       </div>
     </div>
   </div>
@@ -3828,6 +4094,10 @@
         <div class="modal-field">
           <label for="input-poi-aliases" class="modal-label">Voice Aliases (comma-separated)</label>
           <input type="text" id="input-poi-aliases" class="modal-input" placeholder="e.g. home, main base, camp" autocomplete="off" />
+        </div>
+        <div class="modal-field">
+          <label for="input-poi-notes" class="modal-label">Notes (Optional)</label>
+          <input type="text" id="input-poi-notes" class="modal-input" placeholder="e.g. Frequent supply stop, rare materials, trade hub" autocomplete="off" />
         </div>
         <span id="poi-modal-error" class="modal-hint" style="color: #f87171; display: none;"></span>
       </div>
@@ -6886,7 +7156,7 @@
   <div id="dossierPrintMount" class="dossier-print-mount" aria-hidden="true"></div>
 
   <script src="settings.js?v=p11"></script>
-  <script src="games_tab.js?v=p11"></script>
+  <script src="games_tab.js?v=p12"></script>
   <script src="programs_tab.js?v=p11"></script>
   <script src="projects.js?v=p11"></script>
   <script src="edit_character_modal.js?v=p11"></script>

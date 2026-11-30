@@ -336,11 +336,34 @@ class GameTriggerEngine:
                 text = raw_text.format_map(fmt_ctx).strip()
             except Exception:
                 text = raw_text
-            sent = _dispatch_engine_proactive_prompt(
-                self.engine,
-                f"[AUTO-TRIGGER CALLOUT] Deliver this concise in-character update to the player right now: {text}",
-            )
-            return {"status": "executed" if sent else "queued", "rule": rule_name, "message": f"Callout: {text}"}
+            prompt_txt = f"[AUTO-TRIGGER CALLOUT] Deliver this concise in-character update to the player right now: {text}"
+            sent = _dispatch_engine_proactive_prompt(self.engine, prompt_txt)
+            if not sent and self.engine is not None and getattr(self.engine, "is_running", False):
+                # TTS is currently speaking (e.g. Chit-Chat): defer this When/Then callout (25s TTL)
+                # so important triggers like KGBFOAM fire cleanly right after current speech finishes!
+                def _deliver_after_tts(eng_ref=self.engine, p_txt=prompt_txt, r_name=rule_name):
+                    deadline = time.time() + 25.0
+                    while time.time() < deadline:
+                        if not getattr(eng_ref, "is_running", False):
+                            return
+                        busy = (
+                            getattr(eng_ref, "is_speaking", False)
+                            or getattr(eng_ref, "_is_speaking", False)
+                            or getattr(eng_ref, "is_tool_executing", False)
+                        )
+                        if not busy:
+                            time.sleep(0.8)
+                            if (
+                                getattr(eng_ref, "is_running", False)
+                                and not getattr(eng_ref, "is_speaking", False)
+                                and not getattr(eng_ref, "_is_speaking", False)
+                            ):
+                                _dispatch_engine_proactive_prompt(eng_ref, p_txt)
+                                logger.info("[TRIGGERS] Delivered deferred When/Then callout '%s' after TTS finished.", r_name)
+                                return
+                        time.sleep(0.4)
+                threading.Thread(target=_deliver_after_tts, daemon=True, name="DeferredTriggerCallout").start()
+            return {"status": "executed" if sent else "queued_after_tts", "rule": rule_name, "message": f"Callout: {text}"}
 
         # 2. Keybind (with optional hold_ms)
         if action_type == "keybind":
@@ -408,6 +431,9 @@ class GameTriggerEngine:
                 pre_wait_ms=int(rule.get("pre_wait_ms") or 220),
                 arrow_interval_ms=int(rule.get("arrow_interval_ms") or 200),
                 space_dwell_ms=int(rule.get("space_dwell_ms") or 380),
+                space_hold_ms=int(rule.get("space_hold_ms") or 250),
+                skip_vision=bool(rule.get("skip_vision", False)),
+                roi_bbox=tuple(rule["roi_bbox"]) if isinstance(rule.get("roi_bbox"), (list, tuple)) and len(rule["roi_bbox"]) == 4 else None,
             )
             logger.info(
                 "[TRIGGERS] ui_align_sweep '%s' finished: status=%s msg=%s",
@@ -524,12 +550,15 @@ class GameTriggerEngine:
                 )
                 rows = res.get("results") or []
                 if res.get("status") != "success" or not rows:
+                    logger.info("[TRIGGERS] trade_check '%s': no profitable trade (%s -> %s)", rule_name, origin_stn, dest_stn or dest_sys)
                     return {"status": "no_trade", "rule": rule_name, "message": "No profitable trade found for this route."}
                 # Prefer highest-profit item with solid demand (>=100), else top overall
                 best = next((r for r in rows if r.get("high_demand")), rows[0])
                 min_profit = int(rule.get("min_profit_per_unit") or 500)
                 if int(best.get("profit_per_unit") or 0) < min_profit:
+                    logger.info("[TRIGGERS] trade_check '%s': best profit %s < min %s", rule_name, best.get("profit_per_unit"), min_profit)
                     return {"status": "skipped", "rule": rule_name, "message": "Best profit below threshold."}
+                logger.info("[TRIGGERS] trade_check '%s': suggesting %s (+%s CR/t)", rule_name, best.get("commodity"), best.get("profit_per_unit"))
                 dest_lbl = str(res.get("canonical_query") or dest_stn or dest_sys).split("->")[-1].strip()
                 trip_part = (
                     f" — about {best['est_trip_profit']:,} credits for your {best['haul_qty']:,} free tons"

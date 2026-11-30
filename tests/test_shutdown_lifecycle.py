@@ -1,4 +1,5 @@
 import asyncio
+import os
 import threading
 import time
 import unittest
@@ -34,6 +35,7 @@ class TestShutdownLifecycle(unittest.TestCase):
     def _make_hud(self, minimize_to_tray: bool = False):
         bridge = MagicMock()
         bridge.get_raw_config.return_value = {"ui": {"minimize_to_tray": minimize_to_tray}}
+        bridge.get_overlay_position.return_value = (100, 100)
         bridge._is_shutting_down = False
 
         main_win = _FakeWindow()
@@ -68,6 +70,61 @@ class TestShutdownLifecycle(unittest.TestCase):
         hud.tray.stop.assert_called_once()
         overlay_win.destroy.assert_called_once()
         main_win.destroy.assert_called_once()
+
+    def test_configure_webview2_browser_args_adds_log_level_without_duplicates(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+            HudWindow._configure_webview2_browser_args()
+            first = os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]
+            self.assertIn("--disable-features=ElasticOverscroll", first)
+            self.assertIn("--log-level=3", first)
+
+            # Calling again must not duplicate flags
+            HudWindow._configure_webview2_browser_args()
+            self.assertEqual(os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"], first)
+
+            # Respects user-provided --log-level
+            os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--log-level=1 --custom-flag"
+            HudWindow._configure_webview2_browser_args()
+            updated = os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"]
+            self.assertIn("--log-level=1", updated)
+            self.assertNotIn("--log-level=3", updated)
+            self.assertIn("--custom-flag", updated)
+            self.assertIn("--disable-features=ElasticOverscroll", updated)
+
+    def test_cleanup_disposes_webview2_controls_before_destroy(self):
+        hud, bridge, main_win, overlay_win = self._make_hud(minimize_to_tray=False)
+        call_order = []
+
+        overlay_wv = MagicMock()
+        overlay_wv.IsDisposed = False
+        overlay_wv.Disposing = False
+        overlay_wv.Dispose.side_effect = lambda: call_order.append("overlay_dispose")
+        overlay_native = MagicMock()
+        overlay_native.IsDisposed = False
+        overlay_native.Disposing = False
+        overlay_native.InvokeRequired = False
+        overlay_native.browser.webview = overlay_wv
+        overlay_win.native = overlay_native
+        overlay_win.destroy.side_effect = lambda: call_order.append("overlay_destroy")
+
+        main_wv = MagicMock()
+        main_wv.IsDisposed = False
+        main_wv.Disposing = False
+        main_wv.Dispose.side_effect = lambda: call_order.append("main_dispose")
+        main_native = MagicMock()
+        main_native.IsDisposed = False
+        main_native.Disposing = False
+        main_native.InvokeRequired = False
+        main_native.browser.webview = main_wv
+        main_win.native = main_native
+
+        with patch("ui.hud_window.threading.Timer") as mock_timer_cls:
+            mock_timer_cls.return_value = MagicMock()
+            closing_cb = main_win.events.closing._handlers[0]
+            self.assertTrue(closing_cb())
+
+        self.assertEqual(call_order, ["overlay_dispose", "overlay_destroy", "main_dispose"])
 
     def test_gui_bridge_skips_js_dispatch_when_shutting_down(self):
         bridge = GuiBridge.__new__(GuiBridge)

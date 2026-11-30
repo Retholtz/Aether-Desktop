@@ -29,6 +29,19 @@ ADAPTER_REGISTRY: Dict[str, Type[BaseTelemetryAdapter]] = {
 _PLACEHOLDER_TYPES = {"", "none", "scratchpad_only"}
 
 
+def _deep_merge_dicts(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+    """Recursively merges override into base without mutating inputs (nested dicts inherit new module keys)."""
+    merged: Dict[str, Any] = dict(base)
+    for k, v in override.items():
+        if v is None:
+            continue
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = _deep_merge_dicts(merged[k], v)
+        else:
+            merged[k] = v
+    return merged
+
+
 def create_telemetry_adapter(
     game_id: str,
     profile: Optional[Dict[str, Any]] = None,
@@ -81,12 +94,10 @@ def create_telemetry_adapter(
     else:
         adapter_key = raw_prof_key or game_id
 
-    # Merge module telemetry defaults into profile copy passed to adapter (without mutating caller profile)
+    # Deep-merge module telemetry defaults into profile copy passed to adapter (without mutating caller profile)
     effective_prof = dict(prof)
     if mod_tel:
-        merged_tel = dict(mod_tel)
-        merged_tel.update({k: v for k, v in telemetry_cfg.items() if v is not None})
-        effective_prof["telemetry"] = merged_tel
+        effective_prof["telemetry"] = _deep_merge_dicts(mod_tel, telemetry_cfg)
 
     adapter_cls = ADAPTER_REGISTRY.get(adapter_key.lower() if isinstance(adapter_key, str) else "")
     if adapter_cls is None:

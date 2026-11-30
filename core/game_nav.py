@@ -12,7 +12,10 @@ from typing import Optional, Tuple, Dict, Any, List
 import mss
 from PIL import Image, ImageGrab
 
+from core.logger import get_logger
 from core.screen_stream import ensure_thread_desktop
+
+logger = get_logger("GameNav")
 from tools.os_controls import (
     pulse_key,
     move_cursor_to_point,
@@ -864,6 +867,9 @@ If the element is not visible on screen, return {{"found": false}}.
         pre_wait_ms: int = 220,
         arrow_interval_ms: int = 200,
         space_dwell_ms: int = 380,
+        space_hold_ms: int = 250,
+        skip_vision: bool = False,
+        roi_bbox: Optional[Tuple[float, float, float, float]] = None,
     ) -> Dict[str, Any]:
         """
         Ultra-fast 1-shot hybrid visual align + deterministic sweep (~2.5-3.2s total):
@@ -872,17 +878,40 @@ If the element is not visible on screen, return {{"found": false}}.
         3. Sends exact alignment arrows to reach `target_slot`, followed immediately by `sweep_keys`.
         100% game-agnostic: slot names, keys, and sweep steps are driven declaratively by module JSON.
         """
-        if not self.client or not slots:
+        if not skip_vision and (not self.client or not slots):
             return {"status": "error", "message": "Missing vision client or slot list for ui_align_sweep."}
-        if not self.focus_game_window():
-            return {"status": "error", "message": f"Could not focus target game window '{self.target_process}'."}
+        proc = getattr(self, "target_process", "")
+        if proc:
+            try:
+                from tools.os_controls import focus_window
+                focus_window(proc)
+                time.sleep(0.08)
+            except Exception:
+                pass
 
-        expected_cursor = _get_cursor_pos() if abort_on_user_input else None
+        def _read_cursor_pos() -> Optional[Tuple[int, int]]:
+            try:
+                import win32api
+                pt = win32api.GetCursorPos()
+                return (int(pt[0]), int(pt[1]))
+            except Exception:
+                try:
+                    import ctypes
+                    class _PT(ctypes.Structure):
+                        _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+                    p = _PT()
+                    if ctypes.windll.user32.GetCursorPos(ctypes.byref(p)):
+                        return (int(p.x), int(p.y))
+                except Exception:
+                    pass
+                return None
+
+        expected_cursor = _read_cursor_pos() if abort_on_user_input else None
 
         def _user_moved_mouse() -> bool:
             if not abort_on_user_input or expected_cursor is None:
                 return False
-            cur = _get_cursor_pos()
+            cur = _read_cursor_pos()
             if cur is None:
                 return False
             return abs(cur[0] - expected_cursor[0]) > 45 or abs(cur[1] - expected_cursor[1]) > 45
@@ -890,67 +919,78 @@ If the element is not visible on screen, return {{"found": false}}.
         if _user_moved_mouse():
             return {"status": "aborted_user_active", "message": "Yielded before pre_keys (user moved mouse)."}
 
+        def _send_nav_key(key_expr: str, hold_s: float = 0.08) -> None:
+            k_clean = str(key_expr or "").strip().lower()
+            if not k_clean:
+                return
+            pulse_key(k_clean, hold_s)
+
         sent_keys: List[str] = []
         for k in (pre_keys or []):
             kn = str(k).strip().lower()
             if kn:
-                _press_key_or_combo(kn, hold_s=0.08)
+                _send_nav_key(kn, hold_s=0.08)
                 sent_keys.append(kn)
                 time.sleep(max(120, arrow_interval_ms) / 1000.0)
         if pre_keys:
             time.sleep(max(120, pre_wait_ms) / 1000.0)
 
         if _user_moved_mouse():
-            return {"status": "aborted_user_active", "message": "Yielded before visual check (user moved mouse)."}
-
-        frame_bytes, _w, _h = self.capture_viewport()
-        slot_lines = "\n".join(f"  - slot {idx}: {desc}" for idx, desc in enumerate(slots))
-        prompt = (
-            f"You are inspecting a live menu in '{self.game_name or 'Active Game'}'.\n"
-            f"Look ONLY at the {row_description}. Its icons from left to right are:\n"
-            f"{slot_lines}\n\n"
-            f"Which 0-based slot index is CURRENTLY HIGHLIGHTED / SELECTED (bright white/active highlight box)?\n"
-            f"- Return slot index 0..{len(slots) - 1} if one of those icons is clearly highlighted.\n"
-            f"- Return -1 if the menu is NOT visible, or if a different button below/outside that row is highlighted.\n"
-            f'Return ONLY JSON: {{"slot": 0, "highlighted_label": "short name", "observation": "brief note"}}'
-        )
-        try:
-            decision = self._call_vision_json(
-                frame_bytes,
-                prompt,
-                fast_mode=True,
-                resolution="low",
-                sub_action="ui_align_sweep",
-                loop_step=1,
-            )
-        except TypeError:
-            decision = self._call_vision_json(frame_bytes, prompt)
-
-        if not isinstance(decision, dict):
-            return {"status": "cannot_complete", "message": "Vision slot check failed."}
-
-        raw_slot = decision.get("slot")
-        try:
-            slot_idx = int(raw_slot)
-        except Exception:
-            slot_idx = -1
-        obs = str(decision.get("observation") or decision.get("highlighted_label") or "").strip()
-        logger.info(
-            "[GAME_NAV] ui_align_sweep pre=%s -> detected slot=%s (%s)",
-            sent_keys,
-            slot_idx,
-            obs[:100],
-        )
-
-        if slot_idx < 0 or slot_idx >= len(slots):
-            return {
-                "status": "cannot_complete",
-                "steps_executed": len(sent_keys),
-                "message": f"Target row not highlighted (slot={slot_idx}: {obs}). Aborted safely without pressing Space.",
-            }
-
-        if _user_moved_mouse():
             return {"status": "aborted_user_active", "message": "Yielded before sweep (user moved mouse)."}
+
+        if skip_vision:
+            slot_idx = int(target_slot)
+            logger.info("[GAME_NAV] ui_align_sweep skip_vision=True pre=%s -> clamped to slot=%s (0ms, $0.00)", sent_keys, slot_idx)
+        else:
+            frame_bytes, _w, _h = self.capture_viewport()
+            slot_lines = "\n".join(f"  - slot {idx}: {desc}" for idx, desc in enumerate(slots))
+            prompt = (
+                f"You are inspecting a live menu in '{self.game_name or 'Active Game'}'.\n"
+                f"Look ONLY at the {row_description}. Its icons from left to right are:\n"
+                f"{slot_lines}\n\n"
+                f"Which 0-based slot index is CURRENTLY HIGHLIGHTED / SELECTED (bright white/active highlight box)?\n"
+                f"- Return slot index 0..{len(slots) - 1} if one of those icons is clearly highlighted.\n"
+                f"- Return -1 if the menu is NOT visible, or if a different button below/outside that row is highlighted.\n"
+                f'Return ONLY JSON: {{"slot": 0, "highlighted_label": "short name", "observation": "brief note"}}'
+            )
+            try:
+                decision = self._call_vision_json(
+                    frame_bytes,
+                    prompt,
+                    fast_mode=True,
+                    resolution="low",
+                    sub_action="ui_align_sweep",
+                    loop_step=1,
+                    roi_bbox=roi_bbox,
+                )
+            except TypeError:
+                decision = self._call_vision_json(frame_bytes, prompt)
+
+            if not isinstance(decision, dict):
+                return {"status": "cannot_complete", "message": "Vision slot check failed."}
+
+            raw_slot = decision.get("slot")
+            try:
+                slot_idx = int(raw_slot)
+            except Exception:
+                slot_idx = -1
+            obs = str(decision.get("observation") or decision.get("highlighted_label") or "").strip()
+            logger.info(
+                "[GAME_NAV] ui_align_sweep pre=%s -> detected slot=%s (%s)",
+                sent_keys,
+                slot_idx,
+                obs[:100],
+            )
+
+            if slot_idx < 0 or slot_idx >= len(slots):
+                return {
+                    "status": "cannot_complete",
+                    "steps_executed": len(sent_keys),
+                    "message": f"Target row not highlighted (slot={slot_idx}: {obs}). Aborted safely without pressing Space.",
+                }
+
+            if _user_moved_mouse():
+                return {"status": "aborted_user_active", "message": "Yielded before sweep (user moved mouse)."}
 
         align_keys: List[str] = []
         delta = slot_idx - int(target_slot)
@@ -964,9 +1004,11 @@ If the element is not visible on screen, return {{"found": false}}.
         for i, key_name in enumerate(batch):
             if _user_moved_mouse():
                 return {"status": "aborted_user_active", "steps_executed": i, "message": "Yielded mid-sweep (user moved mouse)."}
-            _press_key_or_combo(key_name, hold_s=0.08)
+            is_confirm_key = key_name in ("space", "enter", "return")
+            hold_s = max(0.08, space_hold_ms / 1000.0) if is_confirm_key else 0.08
+            _send_nav_key(key_name, hold_s=hold_s)
             if i < len(batch) - 1:
-                dwell = space_dwell_ms if key_name in ("space", "enter", "return") else arrow_interval_ms
+                dwell = space_dwell_ms if is_confirm_key else arrow_interval_ms
                 time.sleep(dwell / 1000.0)
 
         return {

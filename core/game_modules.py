@@ -225,6 +225,8 @@ def get_game_ui_capabilities(
         "news_feed": {"enabled": news_enabled, "label": news_label},
         "economy_mode": bool(raw_caps.get("economy_mode", True)),
         "multiple_main_characters": bool(raw_caps.get("multiple_main_characters", True)),
+        "plotter_tab": bool(raw_caps.get("plotter_tab", False)),
+        "eddn_sync": bool(raw_caps.get("eddn_sync", False)),
         "custom_panel_html": custom_panel_html,
     }
 
@@ -448,6 +450,7 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
             "mute_aether_alerts": mute_flag,
             "quiet_when_running": quiet_flag,
             "prompt_to_launch": bool(app.get("prompt_to_launch", True)),
+            "syncs_eddn": bool(app.get("syncs_eddn", False)),
         }
         if app.get("url"):
             sanitized_entry["url"] = str(app["url"]).strip()
@@ -642,6 +645,12 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
         sanitized["ui_capabilities"] = dict(raw_data["ui_capabilities"])
     if isinstance(raw_data.get("news_feed"), dict) and raw_data["news_feed"].get("url"):
         sanitized["news_feed"] = dict(raw_data["news_feed"])
+    if isinstance(raw_data.get("stt_corrections"), dict):
+        sanitized["stt_corrections"] = {
+            str(k).strip().lower(): str(v).strip()
+            for k, v in raw_data["stt_corrections"].items()
+            if str(k).strip() and str(v).strip()
+        }
 
     return True, sanitized, "OK"
 

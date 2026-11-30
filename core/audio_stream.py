@@ -855,8 +855,11 @@ class AudioPipeline:
                 if hasattr(self, "_output_rms_history"):
                     self._output_rms_history.append(self._current_output_rms)
 
-                # Duck audio volume to 25% (-12dB) if user is actively speaking in earbud/barge-in mode
-                if self._is_in_speech and not self.software_gate:
+                # Duck Aether's own TTS playback to 25% (-12dB) while user is speaking ONLY when
+                # "On when listening" is enabled (unchecked by default so headset/2-pipeline PTT never ducks TTS).
+                _duck_cfg = self.config.get("audio_ducking") if isinstance(self.config, dict) else None
+                _duck_on_listen = bool(_duck_cfg.get("duck_on_listening", False)) if isinstance(_duck_cfg, dict) else False
+                if self._is_in_speech and not self.software_gate and _duck_on_listen:
                     samples_24k = samples_24k * 0.25
             else:
                 samples_24k = fade_samples_24k
