@@ -1,8 +1,10 @@
 Presently Alpha Build
 
-Download Aether-Setup.exe
+Download Aether-Setup.exe (https://github.com/Retholtz/Aether-Desktop/releases/download/v0.86.4/Aether-Setup.exe)
+
      - This will install all of the required files (Microsoft Edge Webview, Visual Code Distributable, ViGeMBus)
-     - Installs Aether
+     
+     - On load a popup will display the newest version which will download and install automatically if confirmed
 
 
 Once installed please go to https://aistudio.google.com/api-keys to obtain an API key. Once API key is created and funded place the API key into settings and the program is ready to go.
