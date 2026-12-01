@@ -203,6 +203,9 @@ window.aetherUI = {
             this.loadDossiers();
           } else if (tabKey === "games") {
             targetPane.focus();
+            if (window.pywebview && window.pywebview.api && window.pywebview.api.set_active_workspace) {
+              window.pywebview.api.set_active_workspace("game", "__active__", "Games");
+            }
             if (typeof loadGamesUI === "function") {
               loadGamesUI();
             }
@@ -218,6 +221,9 @@ window.aetherUI = {
             }
           } else if (tabKey === "roleplay") {
             targetPane.focus();
+            if (window.pywebview && window.pywebview.api && window.pywebview.api.set_active_workspace) {
+              window.pywebview.api.set_active_workspace("campaign", "__active__", "Role-Play");
+            }
             if (typeof loadRolePlayUI === "function") {
               loadRolePlayUI();
             }
@@ -2938,6 +2944,14 @@ window.aetherUI = {
     } else if (type === "oauth_status_updated") {
       if (typeof window.renderOAuthStatus === "function") {
         window.renderOAuthStatus(data);
+      }
+    } else if (type === "companion_deck_clients") {
+      if (typeof window.updateCompanionConnectedCount === "function") {
+        window.updateCompanionConnectedCount(data.connected_count || 0);
+      }
+    } else if (type === "companion_deck_status_updated") {
+      if (typeof window.renderCompanionDeckStatus === "function") {
+        window.renderCompanionDeckStatus(data);
       }
     } else if (type === "steam_status_changed") {
       if (typeof window.renderOAuthStatus === "function") {

@@ -3261,5 +3261,10 @@
     "frameshift drive": "frame shift drive",
     "hard points": "hardpoints",
     "heat sink": "heatsink"
-  }
+  },
+  "companion_tabs": [
+    { "id": "inventory", "label": "Inventory", "icon": "📦", "widget": "inventory", "source": "cargo" },
+    { "id": "plotter", "label": "Route Planner", "icon": "🗺️", "widget": "plotter", "source": "ed_plotter" },
+    { "id": "projects", "label": "Construction", "icon": "🏗️", "widget": "projects", "source": "construction_sites" }
+  ]
 }

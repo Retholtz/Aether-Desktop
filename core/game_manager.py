@@ -4196,3 +4196,60 @@ Format strictly as valid JSON.
             send_directinput_key(key)
 
         return {"status": "executed", "game": profile["display_name"], "action": action.get("description", phrase), "type": "keyboard"}
+
+    def get_companion_tabs(self, game_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Resolves the mobile LAN Companion Deck tabs for `game_id` (or the active profile).
+        Always prepends the universal `hud` tab, then appends validated declarative `companion_tabs`
+        from the game's `.aethermodule.json` (or an optional Notes tab if scratchpad entries exist).
+        """
+        from core.game_modules import get_module_for_game, sanitize_companion_tabs
+
+        tabs: List[Dict[str, Any]] = [
+            {
+                "id": "hud",
+                "label": "HUD",
+                "icon": "🎙️",
+                "widget": "hud",
+                "source": "live_hud",
+            }
+        ]
+
+        gid = str(game_id if game_id is not None else self.data.get("active_profile") or "").strip()
+        if not gid:
+            return tabs
+
+        prof = self.get_profile(gid)
+        raw_tabs: Any = None
+        if isinstance(prof, dict) and isinstance(prof.get("companion_tabs"), list):
+            raw_tabs = prof.get("companion_tabs")
+        else:
+            try:
+                mod = get_module_for_game(gid, profile=prof)
+                if isinstance(mod, dict) and isinstance(mod.get("companion_tabs"), list):
+                    raw_tabs = mod.get("companion_tabs")
+            except Exception:
+                raw_tabs = None
+
+        declared_tabs = sanitize_companion_tabs(raw_tabs)
+        if declared_tabs:
+            tabs.extend(declared_tabs)
+            return tabs
+
+        # Generic / unconfigured game fallback: optional Notes tab if scratchpad has entries
+        if isinstance(prof, dict):
+            raw_notes = str(prof.get("scratchpad_raw") or "").strip()
+            sp = prof.get("scratchpad") if isinstance(prof.get("scratchpad"), dict) else {}
+            has_sp = bool(raw_notes or sp.get("active_quests") or sp.get("notes"))
+            if has_sp:
+                tabs.append(
+                    {
+                        "id": "notes",
+                        "label": "Notes",
+                        "icon": "📝",
+                        "widget": "objectives",
+                        "source": "active_quests_and_scratchpad",
+                    }
+                )
+
+        return tabs

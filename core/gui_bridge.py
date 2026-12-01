@@ -1,5 +1,7 @@
 import asyncio
 
+import collections
+
 import json
 
 import os
@@ -7,6 +9,8 @@ import os
 import queue
 
 import re
+
+import secrets
 
 import sys
 
@@ -675,6 +679,8 @@ class GuiBridge:
 
         self.start_audio_watcher()
 
+        self._init_companion_deck()
+
 
 
     def start_audio_watcher(self, force: bool = False):
@@ -1144,12 +1150,32 @@ class GuiBridge:
 
             if event_type == "status" and isinstance(data, dict):
                 st_str = str(data.get("state") or "standby")
+                self._companion_last_status = {
+                    "state": st_str,
+                    "message": str(data.get("message") or ""),
+                }
+                if getattr(self, "_companion_server", None) is not None:
+                    self._companion_server.broadcast("status", dict(self._companion_last_status))
                 hud_b = getattr(self, "_hud_bridge", None)
                 if hud_b is not None and hasattr(hud_b, "set_dot_status"):
                     try:
                         hud_b.set_dot_status(state=st_str)
                     except Exception:
                         pass
+
+            if event_type == "chat_event" and isinstance(data, dict):
+                entry = {
+                    "type": str(data.get("type") or "assistant"),
+                    "speaker_name": str(data.get("speaker_name") or ""),
+                    "speaker_position": str(data.get("speaker_position") or ""),
+                    "agent_name": str(data.get("agent_name") or ""),
+                    "text": str(data.get("content") or data.get("text") or ""),
+                    "timestamp": data.get("timestamp") or time.time(),
+                }
+                if hasattr(self, "_companion_recent_transcript"):
+                    self._companion_recent_transcript.append(entry)
+                if getattr(self, "_companion_server", None) is not None:
+                    self._companion_server.broadcast("chat_event", entry)
 
             if event_type in ("transcript", "ai_response", "user_speech", "assistant_response", "caption") and isinstance(data, dict):
                 hud_b = getattr(self, "_hud_bridge", None)
@@ -1193,6 +1219,21 @@ class GuiBridge:
                     )
                 except Exception as hud_pref_err:
                     logger.debug(f"[GAME HUD PREF] Error applying game HUD preference: {hud_pref_err}")
+                if getattr(self, "_companion_server", None) is not None:
+                    self._companion_server.broadcast("tabs_updated", self._build_companion_tabs_payload())
+
+            if event_type in ("game_telemetry_update", "ed_plotter_update", "project_update"):
+                if getattr(self, "_companion_server", None) is not None:
+                    self._companion_server.broadcast(event_type, data if isinstance(data, dict) else {})
+
+            if event_type in ("ttrpg_state_updated", "initiative_updated", "dice_roll_event"):
+                srv = getattr(self, "_companion_server", None)
+                if srv is not None and srv.is_running and hasattr(self, "_get_companion_mode"):
+                    if self._get_companion_mode() == "ttrpg":
+                        payload_ttrpg = self._build_companion_tabs_payload()
+                        if event_type == "dice_roll_event" and isinstance(data, dict):
+                            payload_ttrpg["dice_roll"] = data
+                        srv.broadcast("ttrpg_update", payload_ttrpg)
 
             if event_type == "config_updated" and isinstance(data, dict):
 
@@ -5240,6 +5281,7 @@ class GuiBridge:
         if not game_id:
 
             self.game_mgr.set_active_profile("")
+            self._broadcast_companion_tabs_updated()
 
             return {"success": True, "active_profile": "", "game_mode_enabled": self.game_mgr.game_mode_enabled}
 
@@ -5249,6 +5291,7 @@ class GuiBridge:
 
             # Never force Game Mode ON just because the user clicked a game card in the Games tab.
             # set_active_profile() automatically enables Game Mode & telemetry ONLY if the game process is running.
+            self._broadcast_companion_tabs_updated()
             return {
 
                 "success": True,
@@ -6278,24 +6321,34 @@ class GuiBridge:
 
     def ed_plotter_skip_hop(self, route_type: str = "") -> dict:
         self._sync_ed_plotter_state_from_adapter()
-        return self.game_mgr.ed_plotter.skip_hop(route_type or None)
+        res = self.game_mgr.ed_plotter.skip_hop(route_type or None)
+        self._broadcast_companion_plotter()
+        return res
 
     def ed_plotter_clear_route(self, route_type: str = "") -> dict:
-        return self.game_mgr.ed_plotter.clear_route(route_type or None)
+        res = self.game_mgr.ed_plotter.clear_route(route_type or None)
+        self._broadcast_companion_plotter()
+        return res
 
     def ed_plotter_set_active_route(self, route_type: str = "") -> dict:
         self._sync_ed_plotter_state_from_adapter()
-        return self.game_mgr.ed_plotter.set_active_route(route_type or None)
+        res = self.game_mgr.ed_plotter.set_active_route(route_type or None)
+        self._broadcast_companion_plotter()
+        return res
 
     def ed_plotter_set_section_collapsed(self, section: str, collapsed: bool) -> dict:
         return self.game_mgr.ed_plotter.set_section_collapsed(section, bool(collapsed))
 
     def ed_plotter_set_cargo_filter(self, facility_filter: str) -> dict:
         self._sync_ed_plotter_state_from_adapter()
-        return self.game_mgr.ed_plotter.set_cargo_facility_filter(facility_filter, replot=True)
+        res = self.game_mgr.ed_plotter.set_cargo_facility_filter(facility_filter, replot=True)
+        self._broadcast_companion_plotter()
+        return res
 
     def ed_plotter_set_xeno_high_payout(self, enabled: bool) -> dict:
-        return self.game_mgr.ed_plotter.set_xeno_high_payout_only(bool(enabled))
+        res = self.game_mgr.ed_plotter.set_xeno_high_payout_only(bool(enabled))
+        self._broadcast_companion_plotter()
+        return res
 
     def get_ed_eddn_status(self, game_id: str) -> dict:
         return self.game_mgr.get_eddn_settings(game_id)
@@ -9572,6 +9625,7 @@ class GuiBridge:
                 except Exception as e:
                     logger.debug(f"[GUI_BRIDGE] set_active_workspace error: {e}")
             self._on_engine_event("ttrpg_state_updated", res)
+            self._broadcast_companion_tabs_updated()
             res["history"] = self._format_history_turns(history)
         return res
 
@@ -10127,6 +10181,7 @@ class GuiBridge:
                     logger.info("[TTRPG] Auto-toggled Target Speaker Filter OFF for tabletop session (multi-player party mode).")
                 if hasattr(self, "_on_engine_event"):
                     self._on_engine_event("ttrpg_session_mode_changed", {"active": True})
+                self._broadcast_companion_tabs_updated()
                 return {"success": True, "filter_toggled": current_bio, "current_filter": False, "is_adventure_active": True}
             else:
                 prev = getattr(self, "_ttrpg_prev_target_speaker_filter", None)
@@ -10157,6 +10212,7 @@ class GuiBridge:
 
                 if hasattr(self, "_on_engine_event"):
                     self._on_engine_event("ttrpg_session_mode_changed", {"active": False})
+                self._broadcast_companion_tabs_updated()
                 return {"success": True, "filter_restored": bool(prev is True), "current_filter": True if prev is True else current_bio, "is_adventure_active": False}
         except Exception as e:
             logger.error(f"[TTRPG] Error in set_ttrpg_session_active: {e}")
@@ -11085,10 +11141,25 @@ class GuiBridge:
     ) -> Dict[str, Any]:
         """Switches workspace context and rehydrates history."""
         eng = getattr(self, "_engine", getattr(self, "engine", None))
+        resolved_ctx = str(context_id or "").strip()
+        if resolved_ctx in ("", "__active__"):
+            if workspace_type == "campaign" and getattr(self, "ttrpg_service", None) is not None:
+                resolved_ctx = str(
+                    getattr(self.ttrpg_service, "active_campaign_id", None)
+                    or (getattr(self.ttrpg_service, "manifest", None) or {}).get("active_campaign")
+                    or "default"
+                )
+            elif workspace_type == "game" and getattr(self, "game_mgr", None) is not None:
+                resolved_ctx = str((getattr(self.game_mgr, "data", {}) or {}).get("active_profile") or "default")
+            elif workspace_type == "project" and getattr(self, "project_service", None) is not None:
+                resolved_ctx = str((getattr(self.project_service, "data", {}) or {}).get("active_project") or "default")
+            else:
+                resolved_ctx = "default"
         if eng and hasattr(eng, "set_active_workspace"):
-            history = eng.set_active_workspace(workspace_type, context_id, display_name)
+            history = eng.set_active_workspace(workspace_type, resolved_ctx, display_name)
             formatted = self._format_history_turns(history)
-            return {"status": "success", "history": formatted, "session_id": f"{workspace_type}_{context_id}"}
+            self._broadcast_companion_tabs_updated()
+            return {"status": "success", "history": formatted, "session_id": f"{workspace_type}_{resolved_ctx}"}
         return {"status": "error", "message": "Engine not initialized"}
 
     # --- D&D 5e (2014 & 2024) SRD Compendium & Custom Homebrew Endpoints ---
@@ -11731,6 +11802,833 @@ class GuiBridge:
 
         threading.Thread(target=_worker, daemon=True).start()
         return {"success": True, "started": True}
+
+    # =========================================================================
+    # Phone / Tablet LAN Companion Deck
+    # =========================================================================
+
+    def _init_companion_deck(self) -> None:
+        """Initializes the optional LAN Companion Server and hooks live telemetry/project events."""
+        self._companion_recent_transcript = collections.deque(maxlen=20)
+        self._companion_last_status = {"state": "standby", "message": ""}
+        self._companion_last_error: Optional[str] = None
+
+        cd_cfg = self._config.get("companion_deck") or {}
+        pin = str(cd_cfg.get("pin") or "")
+        token = str(cd_cfg.get("session_token") or "")
+
+        from core.companion_server import CompanionServer
+        from core.companion_tunnel import CompanionTunnelManager
+        self._companion_server = CompanionServer(
+            snapshot_provider=self._build_companion_snapshot,
+            action_handler=self._handle_companion_action,
+            pin=pin,
+            session_token=token,
+            on_client_count_changed=self._on_companion_client_count_changed,
+        )
+        self._companion_tunnel = CompanionTunnelManager()
+
+        # Hook live telemetry & project updates cleanly without clobbering existing callbacks
+        if hasattr(self, "game_mgr") and self.game_mgr is not None:
+            orig_tel_cb = getattr(self.game_mgr, "on_telemetry_event", None)
+
+            def _companion_tel_hook(game_id: str, event_type: str, raw_event: dict, state_snapshot: dict):
+                if callable(orig_tel_cb):
+                    orig_tel_cb(game_id, event_type, raw_event, state_snapshot)
+                srv = getattr(self, "_companion_server", None)
+                if srv is not None and srv.is_running and self._get_companion_mode() == "game":
+                    tabs = self._get_companion_tabs_for_game(game_id)
+                    sources = {t.get("source") for t in tabs}
+                    from core.companion_server import resolve_companion_tab_data
+                    tab_updates: Dict[str, Any] = {}
+                    for t in tabs:
+                        src = t.get("source")
+                        if src in ("cargo", "construction_sites", "active_quests_and_scratchpad"):
+                            tab_updates[t["id"]] = resolve_companion_tab_data(
+                                src,
+                                game_mgr=self.game_mgr,
+                                gui_bridge=self,
+                                game_id=game_id,
+                                adapter_state=state_snapshot,
+                            )
+                    if tab_updates:
+                        srv.broadcast("game_telemetry_update", {
+                            "game_id": game_id,
+                            "event_type": event_type,
+                            "tab_data": tab_updates,
+                        })
+                    if "ed_plotter" in sources:
+                        try:
+                            srv.broadcast("ed_plotter_update", self._get_sanitized_plotter_snapshot())
+                        except Exception:
+                            pass
+
+            self.game_mgr.on_telemetry_event = _companion_tel_hook
+            if getattr(self.game_mgr, "active_telemetry_adapter", None) is not None:
+                active_gid = self.game_mgr.data.get("active_profile", "")
+                self.game_mgr.active_telemetry_adapter.on_event = (
+                    lambda ev_t, raw_e, st_s, _g=active_gid: _companion_tel_hook(_g, ev_t, raw_e, st_s)
+                )
+
+            orig_sync_proj = getattr(self.game_mgr, "sync_project_tracker_to_scratchpad", None)
+            if callable(orig_sync_proj):
+                def _companion_proj_hook(game_id: str, project_id: str, project_data: dict) -> bool:
+                    changed = orig_sync_proj(game_id, project_id, project_data)
+                    srv = getattr(self, "_companion_server", None)
+                    if srv is not None and srv.is_running and self._get_companion_mode() == "game":
+                        tabs = self._get_companion_tabs_for_game(game_id)
+                        from core.companion_server import resolve_companion_tab_data
+                        tab_updates: Dict[str, Any] = {}
+                        for t in tabs:
+                            if t.get("source") in ("construction_sites", "active_quests_and_scratchpad"):
+                                tab_updates[t["id"]] = resolve_companion_tab_data(
+                                    t["source"],
+                                    game_mgr=self.game_mgr,
+                                    gui_bridge=self,
+                                    game_id=game_id,
+                                )
+                        if tab_updates:
+                            srv.broadcast("project_update", {
+                                "game_id": game_id,
+                                "tab_data": tab_updates,
+                            })
+                    return changed
+
+                self.game_mgr.sync_project_tracker_to_scratchpad = _companion_proj_hook
+                if getattr(self.game_mgr, "active_telemetry_adapter", None) is not None and hasattr(
+                    self.game_mgr.active_telemetry_adapter, "on_project_update"
+                ):
+                    active_gid = self.game_mgr.data.get("active_profile", "")
+                    self.game_mgr.active_telemetry_adapter.on_project_update = (
+                        lambda pid, pdata, _gid=active_gid: _companion_proj_hook(_gid, pid, pdata)
+                    )
+
+        # Auto-start only if explicitly enabled and NOT running inside unittest / test harness
+        is_test_env = os.environ.get("AETHER_TESTING") == "1" or "unittest" in sys.modules
+        if bool(cd_cfg.get("enabled", False)) and not is_test_env:
+            port = int(cd_cfg.get("port", 8765) or 8765)
+            mode = str(cd_cfg.get("connection_mode") or "lan").strip().lower()
+            bind_host = "127.0.0.1" if mode == "tunnel" else "0.0.0.0"
+            ok, err = self._companion_server.start(port=port, host=bind_host)
+            self._companion_last_error = None if ok else err
+            if ok and mode == "tunnel":
+                actual_port = self._companion_server.bound_port or port
+                self._companion_tunnel.start_async(
+                    actual_port,
+                    on_state_changed=self._on_companion_status_changed,
+                )
+
+    def _on_companion_status_changed(self) -> None:
+        try:
+            self._on_engine_event("companion_deck_status_updated", self._build_companion_status_dict())
+        except Exception:
+            pass
+
+    def _on_companion_client_count_changed(self, count: int) -> None:
+        try:
+            self._on_engine_event("companion_deck_clients", {"connected_count": int(count)})
+        except Exception:
+            pass
+
+    def _get_companion_mode(self) -> str:
+        """
+        Determines the current active Companion Deck mode:
+        - 'ttrpg': Active workspace is 'campaign' or live TTRPG DM session is active.
+        - 'game': Active workspace is 'game' or Game Mode is enabled.
+        - 'chat': General / Project chat mode (HUD only).
+        """
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        raw_ws = getattr(eng, "active_workspace_type", "general") if eng is not None else "general"
+        ws_type = raw_ws.strip().lower() if isinstance(raw_ws, str) else "general"
+
+        ttrpg_active = False
+        if eng is not None and callable(getattr(eng, "is_ttrpg_session_active", None)):
+            try:
+                res = eng.is_ttrpg_session_active()
+                if isinstance(res, bool):
+                    ttrpg_active = res
+            except Exception:
+                ttrpg_active = False
+
+        game_mode_active = False
+        if getattr(self, "game_mgr", None) is not None:
+            gm_flag = getattr(self.game_mgr, "game_mode_enabled", False)
+            if isinstance(gm_flag, bool):
+                game_mode_active = gm_flag
+
+        if ws_type == "campaign" or ttrpg_active:
+            return "ttrpg"
+        if ws_type == "game" or game_mode_active:
+            return "game"
+        return "chat"
+
+    def _get_companion_tabs_for_game(self, game_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        mode = self._get_companion_mode()
+        hud_tab = {"id": "hud", "label": "HUD", "icon": "🎙️", "widget": "hud", "source": "live_hud"}
+
+        if mode == "chat":
+            return [hud_tab]
+
+        if mode == "ttrpg":
+            return [
+                hud_tab,
+                {"id": "ttrpg_party", "label": "Party", "icon": "🛡️", "widget": "ttrpg_party", "source": "ttrpg_party"},
+                {"id": "ttrpg_gear", "label": "Gear", "icon": "🎒", "widget": "ttrpg_inventory", "source": "ttrpg_inventory"},
+                {"id": "ttrpg_journal", "label": "Quest", "icon": "📜", "widget": "ttrpg_journal", "source": "ttrpg_journal"},
+            ]
+
+        if getattr(self, "game_mgr", None) is not None and hasattr(self.game_mgr, "get_companion_tabs"):
+            try:
+                return self.game_mgr.get_companion_tabs(game_id)
+            except Exception:
+                pass
+        return [hud_tab]
+
+    def _build_companion_tab_data(
+        self,
+        tabs: List[Dict[str, Any]],
+        game_id: str,
+        adapter_state: Optional[dict] = None,
+    ) -> Dict[str, Any]:
+        from core.companion_server import resolve_companion_tab_data
+
+        tab_data: Dict[str, Any] = {}
+        for tab in tabs:
+            if not isinstance(tab, dict):
+                continue
+            tid = str(tab.get("id") or "").strip()
+            src = str(tab.get("source") or "").strip()
+            if not tid or not src or src == "live_hud":
+                continue
+            tab_data[tid] = resolve_companion_tab_data(
+                src,
+                game_mgr=getattr(self, "game_mgr", None),
+                gui_bridge=self,
+                game_id=game_id,
+                adapter_state=adapter_state,
+            )
+        return tab_data
+
+    def _build_companion_tabs_payload(self) -> dict:
+        active_game = self._build_companion_active_game()
+        gid = active_game.get("game_id") or ""
+        tabs = self._get_companion_tabs_for_game(gid)
+        adapter_state = None
+        if getattr(self, "game_mgr", None) is not None:
+            adapter = getattr(self.game_mgr, "active_telemetry_adapter", None)
+            if adapter is not None and hasattr(adapter, "get_state"):
+                try:
+                    adapter_state = adapter.get_state()
+                except Exception:
+                    adapter_state = None
+        return {
+            "active_game": active_game,
+            "companion_tabs": tabs,
+            "tab_data": self._build_companion_tab_data(tabs, gid, adapter_state=adapter_state),
+        }
+
+    def _broadcast_companion_tabs_updated(self) -> None:
+        srv = getattr(self, "_companion_server", None)
+        if srv is not None and srv.is_running:
+            srv.broadcast("tabs_updated", self._build_companion_tabs_payload())
+
+    def _broadcast_companion_plotter(self) -> None:
+        srv = getattr(self, "_companion_server", None)
+        if srv is not None and srv.is_running:
+            tabs = self._get_companion_tabs_for_game()
+            if any(t.get("source") == "ed_plotter" for t in tabs):
+                srv.broadcast("ed_plotter_update", self._get_sanitized_plotter_snapshot())
+
+    def _get_sanitized_plotter_snapshot(self) -> Optional[dict]:
+        if not getattr(self, "game_mgr", None) or not getattr(self.game_mgr, "ed_plotter", None):
+            return None
+        try:
+            self._sync_ed_plotter_state_from_adapter()
+            snap = self.game_mgr.ed_plotter.get_snapshot()
+            if isinstance(snap, dict):
+                return {"success": True, **snap}
+        except Exception:
+            pass
+        return None
+
+    def _build_companion_active_game(self) -> dict:
+        mode = self._get_companion_mode()
+        gid = ""
+        title = "Aether Chat"
+        is_running = False
+        is_ed = False
+        ui_caps: Dict[str, Any] = {}
+
+        if mode == "chat":
+            eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+            raw_ws = getattr(eng, "active_workspace_type", "general") if eng is not None else "general"
+            ws_type = raw_ws.strip().lower() if isinstance(raw_ws, str) else "general"
+            if ws_type == "project" and getattr(self, "project_service", None) is not None:
+                pdata = getattr(self.project_service, "data", {}) or {}
+                pid = str(pdata.get("active_project") or "")
+                proj = (pdata.get("projects") or {}).get(pid, {}) if pid else {}
+                title = str((proj or {}).get("name") or "Project Chat")
+            else:
+                title = "Aether Chat"
+            tabs = self._get_companion_tabs_for_game("")
+            return {
+                "mode": "chat",
+                "game_id": "",
+                "title": title,
+                "is_running": False,
+                "is_elite_dangerous": False,
+                "ui_capabilities": {},
+                "tabs": [t["id"] for t in tabs if isinstance(t, dict) and t.get("id")],
+            }
+
+        if mode == "ttrpg":
+            ttrpg = getattr(self, "ttrpg_service", None)
+            cid = ""
+            if ttrpg is not None:
+                manifest = getattr(ttrpg, "manifest", None) or {}
+                cid = str(getattr(ttrpg, "active_campaign_id", None) or manifest.get("active_campaign") or "")
+                meta = (manifest.get("campaigns") or {}).get(cid, {}) if cid else {}
+                title = str((meta or {}).get("title") or "TTRPG Campaign")
+            else:
+                title = "TTRPG Campaign"
+            tabs = self._get_companion_tabs_for_game("")
+            return {
+                "mode": "ttrpg",
+                "game_id": cid,
+                "title": title,
+                "is_running": True,
+                "is_elite_dangerous": False,
+                "ui_capabilities": {},
+                "tabs": [t["id"] for t in tabs if isinstance(t, dict) and t.get("id")],
+            }
+
+        if getattr(self, "game_mgr", None) is not None:
+            data = getattr(self.game_mgr, "data", {}) or {}
+            gid = str(data.get("active_profile") or "").strip()
+            prof = self.game_mgr.get_profile(gid) if gid else None
+            if isinstance(prof, dict):
+                title = str(prof.get("display_name") or gid or "Active Game").strip()
+            else:
+                title = gid or "No Active Game"
+            try:
+                is_running = bool(getattr(self.game_mgr, "game_mode_enabled", False))
+                if not is_running and gid and hasattr(self.game_mgr, "is_game_running"):
+                    is_running = bool(self.game_mgr.is_game_running(gid))
+            except Exception:
+                pass
+            if gid:
+                try:
+                    from core.ed_plotter import is_elite_dangerous_game
+                    is_ed = bool(is_elite_dangerous_game(gid, prof))
+                except Exception:
+                    is_ed = False
+                try:
+                    from core.game_modules import get_game_ui_capabilities
+                    raw_caps = get_game_ui_capabilities(gid, profile=prof) or {}
+                    ui_caps = {
+                        k: v for k, v in raw_caps.items()
+                        if k not in ("custom_panel_html", "_source_path")
+                    }
+                except Exception:
+                    ui_caps = {}
+
+        tabs = self._get_companion_tabs_for_game(gid)
+        return {
+            "mode": "game",
+            "game_id": gid,
+            "title": title,
+            "is_running": is_running,
+            "is_elite_dangerous": is_ed,
+            "ui_capabilities": ui_caps,
+            "tabs": [t["id"] for t in tabs if isinstance(t, dict) and t.get("id")],
+        }
+
+    def _extract_companion_inventory(self, adapter_state: Optional[dict] = None) -> dict:
+        st = adapter_state
+        if st is None and getattr(self, "game_mgr", None) is not None:
+            adapter = getattr(self.game_mgr, "active_telemetry_adapter", None)
+            if adapter is not None and hasattr(adapter, "get_state"):
+                try:
+                    st = adapter.get_state()
+                except Exception:
+                    st = None
+
+        if isinstance(st, dict) and (
+            st.get("cargo_items") is not None
+            or st.get("cargo_count") is not None
+            or st.get("cargo_capacity") is not None
+        ):
+            raw_items = st.get("cargo_items") or []
+            items: List[Dict[str, Any]] = []
+            for it in raw_items:
+                if not isinstance(it, dict):
+                    continue
+                name = str(it.get("name") or it.get("Name_Localised") or it.get("Name") or "").strip()
+                if not name:
+                    continue
+                try:
+                    cnt = max(0, int(it.get("count") or it.get("Count") or 0))
+                except (TypeError, ValueError):
+                    cnt = 0
+                items.append({
+                    "name": name,
+                    "count": cnt,
+                    "stolen": bool(it.get("stolen", False)),
+                })
+            try:
+                cap = max(0, int(st.get("cargo_capacity") or 0))
+            except (TypeError, ValueError):
+                cap = 0
+            try:
+                cnt_total = max(0, int(st.get("cargo_count") or sum(x["count"] for x in items)))
+            except (TypeError, ValueError):
+                cnt_total = sum(x["count"] for x in items)
+            return {
+                "source": "game_cargo",
+                "capacity": cap,
+                "count": cnt_total,
+                "items": items,
+            }
+
+        # Fallback: active TTRPG campaign character inventory
+        ttrpg = getattr(self, "ttrpg_service", None)
+        if ttrpg is not None and getattr(ttrpg, "active_campaign_id", None):
+            state = getattr(ttrpg, "active_state", None) or {}
+            chars = state.get("characters") or {}
+            if isinstance(chars, dict) and chars:
+                focused_id = state.get("focused_speaker_id") or state.get("party_caller_id")
+                char_obj = chars.get(focused_id) if focused_id in chars else next(iter(chars.values()))
+                if isinstance(char_obj, dict):
+                    raw_inv = char_obj.get("inventory") or []
+                    t_items: List[Dict[str, Any]] = []
+                    for entry in raw_inv:
+                        if isinstance(entry, dict):
+                            nm = str(entry.get("name") or "").strip()
+                            if not nm:
+                                continue
+                            try:
+                                qty = max(1, int(entry.get("qty") or entry.get("count") or 1))
+                            except (TypeError, ValueError):
+                                qty = 1
+                            t_items.append({"name": nm, "count": qty})
+                        elif isinstance(entry, str) and entry.strip():
+                            t_items.append({"name": entry.strip(), "count": 1})
+                    return {
+                        "source": "ttrpg",
+                        "character_name": str(char_obj.get("name") or "Character"),
+                        "capacity": 0,
+                        "count": sum(x["count"] for x in t_items),
+                        "items": t_items,
+                    }
+
+        return {"source": "none", "capacity": 0, "count": 0, "items": []}
+
+    def _extract_companion_projects(
+        self,
+        game_id: Optional[str] = None,
+        adapter_state: Optional[dict] = None,
+    ) -> List[Dict[str, Any]]:
+        if not getattr(self, "game_mgr", None):
+            return []
+
+        gid = str(game_id or self.game_mgr.data.get("active_profile") or "").strip()
+        prof = self.game_mgr.get_profile(gid) if gid else None
+
+        st = adapter_state
+        if st is None:
+            adapter = getattr(self.game_mgr, "active_telemetry_adapter", None)
+            if adapter is not None and hasattr(adapter, "get_state"):
+                try:
+                    st = adapter.get_state()
+                except Exception:
+                    st = None
+
+        merged: Dict[str, Dict[str, Any]] = {}
+        if isinstance(prof, dict) and isinstance(prof.get("tracked_projects"), dict):
+            for pid, pdata in prof["tracked_projects"].items():
+                if isinstance(pdata, dict):
+                    merged[str(pid)] = dict(pdata)
+
+        if isinstance(st, dict) and isinstance(st.get("active_projects"), dict):
+            for pid, pdata in st["active_projects"].items():
+                if isinstance(pdata, dict):
+                    merged[str(pid)] = dict(pdata)
+
+        known_pois = prof.get("known_pois") if isinstance(prof, dict) and isinstance(prof.get("known_pois"), dict) else {}
+
+        projects_out: List[Dict[str, Any]] = []
+        for idx, (pid, pdata) in enumerate(
+            sorted(merged.items(), key=lambda kv: -float((kv[1] or {}).get("updated_at") or 0.0)),
+            1,
+        ):
+            eid = str(pdata.get("entity_id") or "").strip()
+            site_num = idx
+            aliases: List[str] = []
+            for pv in known_pois.values():
+                if not isinstance(pv, dict):
+                    continue
+                if eid and str(pv.get("entity_id") or "").strip() == eid:
+                    if pv.get("site_number"):
+                        site_num = int(pv["site_number"])
+                    aliases = [str(a) for a in (pv.get("aliases") or []) if str(a).strip()]
+                    break
+
+            resources_out: List[Dict[str, Any]] = []
+            total_req = 0
+            total_deliv = 0
+            for r in (pdata.get("resources") or []):
+                if not isinstance(r, dict):
+                    continue
+                rname = str(r.get("name") or "").strip()
+                if not rname:
+                    continue
+                req = max(0, int(r.get("required") or 0))
+                deliv = max(0, int(r.get("delivered", r.get("provided", 0)) or 0))
+                rem = max(0, int(r.get("remaining") if r.get("remaining") is not None else (req - deliv)))
+                total_req += req
+                total_deliv += min(req, deliv) if req > 0 else deliv
+                resources_out.append({
+                    "name": rname,
+                    "required": req,
+                    "delivered": deliv,
+                    "remaining": rem,
+                })
+
+            rem_total = int(pdata.get("remaining_total") if pdata.get("remaining_total") is not None else sum(x["remaining"] for x in resources_out))
+            pct = pdata.get("progress_pct")
+            if pct is None:
+                pct = round((total_deliv / float(total_req)) * 100.0, 1) if total_req > 0 else 0.0
+
+            projects_out.append({
+                "id": pid,
+                "label": str(pdata.get("label") or "Construction Site"),
+                "site_number": site_num,
+                "aliases": aliases,
+                "name": str(pdata.get("name") or pid),
+                "system": str(pdata.get("system") or ""),
+                "progress_pct": float(pct),
+                "complete": bool(pdata.get("complete", False)),
+                "total_required": total_req,
+                "total_delivered": total_deliv,
+                "remaining_total": rem_total,
+                "resources": resources_out,
+            })
+
+        return projects_out
+
+    def _extract_companion_macros(self, game_id: str) -> List[Dict[str, str]]:
+        if not game_id or not getattr(self, "game_mgr", None):
+            return []
+        try:
+            res = self.get_game_macros(game_id)
+            macros_dict = res.get("macros") if isinstance(res, dict) else {}
+            if not isinstance(macros_dict, dict):
+                return []
+            out: List[Dict[str, str]] = []
+            for mkey, mval in list(macros_dict.items())[:24]:
+                if isinstance(mval, dict):
+                    out.append({
+                        "id": str(mkey),
+                        "name": str(mkey).replace("_", " ").title(),
+                        "description": str(mval.get("description") or mkey),
+                    })
+            return out
+        except Exception:
+            return []
+
+    def _build_companion_snapshot(self) -> dict:
+        """Builds a sanitized full state snapshot for the LAN Companion Deck."""
+        active_game = self._build_companion_active_game()
+        gid = active_game.get("game_id") or ""
+        companion_tabs = self._get_companion_tabs_for_game(gid)
+
+        adapter_state = None
+        if getattr(self, "game_mgr", None) is not None:
+            adapter = getattr(self.game_mgr, "active_telemetry_adapter", None)
+            if adapter is not None and hasattr(adapter, "get_state"):
+                try:
+                    adapter_state = adapter.get_state()
+                except Exception:
+                    adapter_state = None
+
+        transcript_list = list(getattr(self, "_companion_recent_transcript", []))[-15:]
+        tab_data = self._build_companion_tab_data(companion_tabs, gid, adapter_state=adapter_state)
+
+        return {
+            "engine_status": dict(getattr(self, "_companion_last_status", {"state": "standby", "message": ""})),
+            "active_game": active_game,
+            "recent_transcript": transcript_list,
+            "companion_tabs": companion_tabs,
+            "tab_data": tab_data,
+            "timestamp": time.time(),
+        }
+
+    def _handle_companion_action(self, action: str, payload: dict) -> dict:
+        """Executes a whitelisted safe UI action requested from a connected companion device."""
+        if action == "refresh_snapshot":
+            return {"ok": True, "snapshot": self._build_companion_snapshot()}
+
+        if action == "set_active_plotter_route":
+            route_type = str(payload.get("route_type") or "").strip().lower()
+            res = self.ed_plotter_set_active_route(route_type)
+            return {"ok": bool(res.get("success")), **res}
+
+        if action == "copy_next_system":
+            system_name = str(payload.get("system_name") or "").strip()
+            route_type = str(payload.get("route_type") or "").strip().lower()
+            if system_name:
+                res = self.ed_plotter_copy_system(system_name)
+            else:
+                res = self.ed_plotter_copy_next_hop(route_type)
+            return {"ok": bool(res.get("success")), **res}
+
+        if action == "trigger_macro":
+            macro_id = str(payload.get("macro_id") or "").strip()
+            if not macro_id:
+                return {"ok": False, "error": "Missing macro_id."}
+            gid = str(self.game_mgr.data.get("active_profile") or "").strip() if getattr(self, "game_mgr", None) else ""
+            macros_res = self.get_game_macros(gid) if gid else {}
+            allowed_macros = macros_res.get("macros") if isinstance(macros_res, dict) else {}
+            if not isinstance(allowed_macros, dict) or macro_id.lower() not in allowed_macros:
+                return {"ok": False, "error": f"Macro '{macro_id}' is not available for the active game."}
+            res = self.test_game_macro(macro_id)
+            return {"ok": bool(res.get("success", True)), **(res if isinstance(res, dict) else {})}
+
+        return {"ok": False, "error": f"Unsupported action: {action}"}
+
+    def _build_companion_status_dict(self) -> dict:
+        from core.companion_server import detect_lan_ipv4
+        from core.qr_svg import generate_qr_svg
+
+        with self._config_lock:
+            cd_cfg = dict(self._config.get("companion_deck") or {})
+
+        enabled = bool(cd_cfg.get("enabled", False))
+        port = int(cd_cfg.get("port", 8765) or 8765)
+        pin = str(cd_cfg.get("pin") or "")
+        token = str(cd_cfg.get("session_token") or "")
+        mode = str(cd_cfg.get("connection_mode") or "lan").strip().lower()
+        if mode not in ("lan", "tunnel"):
+            mode = "lan"
+
+        srv = getattr(self, "_companion_server", None)
+        running = bool(srv and srv.is_running)
+        actual_port = (srv.bound_port if (srv and srv.bound_port) else port)
+        lan_ip = detect_lan_ipv4()
+        lan_url = f"http://{lan_ip}:{actual_port}/companion?token={token}"
+
+        tun = getattr(self, "_companion_tunnel", None)
+        tunnel_info = tun.get_info() if tun is not None else {"status": "stopped", "message": "", "public_url": None, "error": None}
+
+        if mode == "tunnel":
+            pub = tunnel_info.get("public_url")
+            url = f"{pub.rstrip('/')}/companion?token={token}" if pub else ""
+        else:
+            url = lan_url
+
+        qr_svg = ""
+        if url:
+            try:
+                qr_svg = generate_qr_svg(url)
+            except Exception as exc:
+                logger.warning(f"[COMPANION] QR SVG generation failed: {exc}")
+
+        return {
+            "enabled": enabled,
+            "running": running,
+            "connection_mode": mode,
+            "port": actual_port,
+            "lan_ip": lan_ip,
+            "lan_url": lan_url,
+            "url": url,
+            "pin": pin,
+            "qr_svg": qr_svg,
+            "tunnel": tunnel_info,
+            "connected_count": int(srv.connected_count if srv else 0),
+            "firewall": (
+                {"supported": False, "allowed": True, "blocked": False, "message": "Not needed for HTTPS Tunnel"}
+                if mode == "tunnel"
+                else self.get_companion_firewall_status(actual_port)
+            ),
+            "error": getattr(self, "_companion_last_error", None) or (tunnel_info.get("error") if mode == "tunnel" else None),
+        }
+
+    def get_companion_firewall_status(self, port: Optional[int] = None) -> dict:
+        """Checks Windows Defender Firewall status for the Companion Deck port/executable (read-only)."""
+        if sys.platform != "win32":
+            return {"supported": False, "allowed": True, "blocked": False, "message": "Non-Windows host"}
+        if os.environ.get("AETHER_TESTING") == "1" or "unittest" in sys.modules:
+            return {"supported": True, "allowed": True, "blocked": False, "message": "Test mode"}
+        try:
+            import subprocess
+            target_port = int(port or (self._config.get("companion_deck") or {}).get("port", 8765) or 8765)
+            exe_path = os.path.normpath(sys.executable)
+            ps_cmd = (
+                f"$port = '{target_port}'; "
+                f"$exe = '{exe_path.replace(chr(39), chr(39)*2)}'; "
+                "$blk = @(Get-NetFirewallApplicationFilter -Program $exe -ErrorAction SilentlyContinue | "
+                "Get-NetFirewallRule -ErrorAction SilentlyContinue | "
+                "Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' }); "
+                "$okPort = @(Get-NetFirewallPortFilter -ErrorAction SilentlyContinue | "
+                "Where-Object { $_.LocalPort -eq $port } | "
+                "Get-NetFirewallRule -ErrorAction SilentlyContinue | "
+                "Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' }); "
+                "$okApp = @(Get-NetFirewallApplicationFilter -Program $exe -ErrorAction SilentlyContinue | "
+                "Get-NetFirewallRule -ErrorAction SilentlyContinue | "
+                "Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Allow' }); "
+                "Write-Output (@{blocked=($blk.Count -gt 0); allowed=(($okPort.Count -gt 0) -or ($okApp.Count -gt 0))} | ConvertTo-Json -Compress)"
+            )
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                parsed = json.loads(proc.stdout.strip().splitlines()[-1])
+                blocked = bool(parsed.get("blocked", False))
+                allowed = bool(parsed.get("allowed", False)) and not blocked
+                return {
+                    "supported": True,
+                    "allowed": allowed,
+                    "blocked": blocked,
+                    "message": "Blocked by Windows Firewall" if blocked else ("Allowed" if allowed else "No inbound rule yet"),
+                }
+        except Exception as exc:
+            logger.debug(f"[COMPANION] Firewall check skipped: {exc}")
+        return {"supported": True, "allowed": False, "blocked": False, "message": "Status unknown"}
+
+    def allow_companion_firewall_port(self, port: Optional[int] = None) -> dict:
+        """
+        Triggers a standard Windows UAC prompt (no PowerShell needed by user) to allow
+        the Companion Deck port & executable through Windows Defender Firewall on Private networks.
+        """
+        if sys.platform != "win32":
+            return {"success": True, "message": "Firewall rule only needed on Windows."}
+        try:
+            import ctypes
+            target_port = int(port or (self._config.get("companion_deck") or {}).get("port", 8765) or 8765)
+            exe_path = os.path.normpath(sys.executable)
+            rule_name = f"Aether Companion Deck (LAN {target_port})"
+            netsh_cmd = (
+                f'netsh advfirewall firewall delete rule name=all program="{exe_path}" >nul 2>&1 & '
+                f'netsh advfirewall firewall delete rule name="{rule_name}" >nul 2>&1 & '
+                f'netsh advfirewall firewall add rule name="{rule_name}" dir=in action=allow '
+                f'protocol=TCP localport={target_port} profile=private enable=yes & '
+                f'netsh advfirewall firewall add rule name="Aether Desktop (LAN)" dir=in action=allow '
+                f'program="{exe_path}" profile=private enable=yes'
+            )
+            rc = ctypes.windll.shell32.ShellExecuteW(
+                None,
+                "runas",
+                "cmd.exe",
+                f'/c {netsh_cmd}',
+                None,
+                0,
+            )
+            if int(rc) <= 32:
+                return {"success": False, "error": "UAC prompt was cancelled or failed."}
+            time.sleep(1.0)
+            fw = self.get_companion_firewall_status(target_port)
+            return {"success": True, "firewall": fw}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def get_companion_deck_status(self) -> dict:
+        """Returns LAN Companion Deck server status, URL, PIN, offline QR SVG, and connected count."""
+        return self._build_companion_status_dict()
+
+    def set_companion_deck_enabled(
+        self,
+        enabled: bool,
+        port: Optional[int] = None,
+        connection_mode: Optional[str] = None,
+    ) -> dict:
+        """Enables/disables (or changes port/mode of) the Companion Deck server and persists config."""
+        srv = getattr(self, "_companion_server", None)
+        tun = getattr(self, "_companion_tunnel", None)
+        with self._config_lock:
+            cd_cfg = self._config.setdefault("companion_deck", {})
+            prev_port = int(cd_cfg.get("port", 8765) or 8765)
+            new_port = prev_port
+            if port is not None:
+                try:
+                    parsed_port = int(port)
+                    if 1024 <= parsed_port <= 65535 or parsed_port == 0:
+                        new_port = parsed_port
+                except (TypeError, ValueError):
+                    pass
+
+            mode = str(cd_cfg.get("connection_mode") or "lan").strip().lower()
+            if connection_mode is not None:
+                cand_mode = str(connection_mode).strip().lower()
+                if cand_mode in ("lan", "tunnel"):
+                    mode = cand_mode
+
+            cd_cfg["enabled"] = bool(enabled)
+            cd_cfg["port"] = new_port
+            cd_cfg["connection_mode"] = mode
+            save_config_atomic(self._config, self._config_path)
+
+        target_host = "127.0.0.1" if mode == "tunnel" else "0.0.0.0"
+        self._companion_last_error = None
+        if srv is not None:
+            if bool(enabled):
+                host_changed = srv.is_running and srv.host != target_host
+                port_changed = srv.is_running and new_port != 0 and srv.bound_port != new_port
+                if host_changed or port_changed:
+                    if tun is not None:
+                        tun.stop()
+                    srv.stop()
+                if not srv.is_running:
+                    ok, err = srv.start(port=new_port, host=target_host)
+                    if not ok:
+                        self._companion_last_error = err
+                        with self._config_lock:
+                            self._config.setdefault("companion_deck", {})["enabled"] = False
+                            save_config_atomic(self._config, self._config_path)
+                        return self._build_companion_status_dict()
+
+                actual_port = srv.bound_port or new_port
+                if mode == "tunnel":
+                    if tun is not None and not tun.is_running and tun.status not in ("downloading", "starting"):
+                        tun.start_async(actual_port, on_state_changed=self._on_companion_status_changed)
+                else:
+                    if tun is not None:
+                        tun.stop()
+            else:
+                if tun is not None:
+                    tun.stop()
+                srv.stop()
+
+        return self._build_companion_status_dict()
+
+    def regenerate_companion_deck_auth(self) -> dict:
+        """Rotates the 4-digit PIN and 24-char session token, saving config and updating QR code."""
+        new_pin = f"{secrets.randbelow(10000):04d}"
+        new_token = secrets.token_urlsafe(18)[:24]
+
+        with self._config_lock:
+            cd_cfg = self._config.setdefault("companion_deck", {})
+            cd_cfg["pin"] = new_pin
+            cd_cfg["session_token"] = new_token
+            save_config_atomic(self._config, self._config_path)
+
+        srv = getattr(self, "_companion_server", None)
+        if srv is not None:
+            srv.update_auth(pin=new_pin, session_token=new_token, disconnect_existing=True)
+
+        return self._build_companion_status_dict()
+
+    def stop_companion_deck(self) -> None:
+        """Cleanly shuts down the HTTPS Tunnel and Companion Deck server."""
+        tun = getattr(self, "_companion_tunnel", None)
+        if tun is not None:
+            tun.stop()
+        srv = getattr(self, "_companion_server", None)
+        if srv is not None:
+            srv.stop()
 
 
 GUIBridge = GuiBridge

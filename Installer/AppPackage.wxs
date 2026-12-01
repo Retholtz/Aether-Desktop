@@ -80,5 +80,23 @@
                            Property="AETHER_DATAFOLDER"
                            Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND REMOVEUSERDATA = 1" />
     </Component>
+
+    <!-- Windows Defender Firewall exception for LAN Companion Deck (elevated during MSI install/uninstall) -->
+    <CustomAction Id="AddLanFirewallRule"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="netsh.exe advfirewall firewall add rule name=&quot;Aether Desktop (LAN)&quot; dir=in action=allow program=&quot;[INSTALLFOLDER]AetherDesktop.exe&quot; profile=private enable=yes"
+                  Execute="deferred"
+                  Return="ignore"
+                  Impersonate="no" />
+    <CustomAction Id="RemoveLanFirewallRule"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="netsh.exe advfirewall firewall delete rule name=&quot;Aether Desktop (LAN)&quot;"
+                  Execute="deferred"
+                  Return="ignore"
+                  Impersonate="no" />
+    <InstallExecuteSequence>
+      <Custom Action="AddLanFirewallRule" After="InstallFiles" Condition="NOT Installed OR UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveLanFirewallRule" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
   </Package>
 </Wix>

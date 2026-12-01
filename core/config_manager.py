@@ -7,6 +7,7 @@ for config.json, including wake_phrase, kill_phrase, and voice settings.
 import copy
 import json
 import os
+import secrets
 import tempfile
 from typing import Any, Dict, List, Optional
 
@@ -584,6 +585,30 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     hw_cfg.setdefault("vram_alert_threshold_pct", 95)
     hw_cfg.setdefault("alert_sustained_seconds", 15)
 
+    # LAN Companion Deck defaults
+    cd_cfg = cfg.setdefault("companion_deck", {})
+    if not isinstance(cd_cfg, dict):
+        cd_cfg = {}
+        cfg["companion_deck"] = cd_cfg
+    cd_cfg["enabled"] = bool(cd_cfg.get("enabled", False))
+    try:
+        cd_port = int(cd_cfg.get("port", 8765))
+        if cd_port < 1024 or cd_port > 65535:
+            cd_port = 8765
+    except (TypeError, ValueError):
+        cd_port = 8765
+    cd_cfg["port"] = cd_port
+    raw_pin = str(cd_cfg.get("pin") or "").strip()
+    if len(raw_pin) != 4 or not raw_pin.isdigit():
+        raw_pin = f"{secrets.randbelow(10000):04d}"
+    cd_cfg["pin"] = raw_pin
+    raw_token = str(cd_cfg.get("session_token") or "").strip()
+    if len(raw_token) < 16:
+        raw_token = secrets.token_urlsafe(18)[:24]
+    cd_cfg["session_token"] = raw_token
+    raw_mode = str(cd_cfg.get("connection_mode") or "lan").strip().lower()
+    cd_cfg["connection_mode"] = raw_mode if raw_mode in ("lan", "tunnel") else "lan"
+
     return cfg
 
 
@@ -890,6 +915,9 @@ def mask_sensitive_config(config_data: Dict[str, Any]) -> Dict[str, Any]:
         api_sec["has_api_key"] = bool(enc_key)
         api_sec["has_key"] = bool(enc_key)
         api_sec["api_key_masked"] = "••••••••••••••••" if enc_key else ""
+    cd_sec = safe_cfg.get("companion_deck")
+    if isinstance(cd_sec, dict):
+        cd_sec.pop("session_token", None)
     return safe_cfg
 
 

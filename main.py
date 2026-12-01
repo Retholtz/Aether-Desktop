@@ -388,6 +388,10 @@ def main():
         except Exception:
             pass
         try:
+            bridge.stop_companion_deck()
+        except Exception:
+            pass
+        try:
             bridge.stop_assistant()
         except Exception:
             pass

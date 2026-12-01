@@ -3579,6 +3579,78 @@
             </div>
           </div>
 
+          <!-- CARD: PHONE / TABLET COMPANION DECK (LAN PWA) -->
+          <div class="settings-card hud-card" id="companionDeckCard" style="margin-top: 16px;">
+            <div class="settings-card-header card-header">
+              <h3 class="card-title">PHONE / TABLET COMPANION DECK</h3>
+              <span id="companion-connected-badge" class="step-status-pill pending">0 devices connected</span>
+            </div>
+
+            <div class="card-body">
+              <div class="settings-grid form-grid">
+                <div class="form-group">
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="chk-companion-enabled" />
+                    <span>Enable Companion Deck Server (Phone / Tablet Browser PWA)</span>
+                  </label>
+                  <span class="input-hint">Opens a read-only + safe-action deck for your phone or tablet—no app store install required.</span>
+                </div>
+
+                <div class="form-group">
+                  <label for="select-companion-mode">Connection Mode</label>
+                  <select id="select-companion-mode" class="hud-select">
+                    <option value="lan">Local Wi-Fi (LAN) — Direct local IP</option>
+                    <option value="tunnel">HTTPS Tunnel (Recommended for Wi-Fi 7 / MLO / Isolation) — Works Anywhere</option>
+                  </select>
+                  <span class="input-hint">Use <strong>HTTPS Tunnel</strong> if your router or Wi-Fi 7 MLO blocks direct phone-to-PC Wi-Fi traffic, or to install as a trusted HTTPS PWA with Screen Wake Lock.</span>
+                </div>
+
+                <div class="grid-row row-double" style="align-items: end; gap: 12px;">
+                  <div class="form-group">
+                    <label for="input-companion-port">Server Port</label>
+                    <input type="number" id="input-companion-port" class="hud-input" min="1024" max="65535" value="8765" />
+                  </div>
+                  <div class="form-group">
+                    <button type="button" id="btn-companion-regen" class="hud-btn-ghost">Regenerate PIN / Token</button>
+                  </div>
+                </div>
+
+                <div id="companion-details-panel" style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin-top: 8px;">
+                  <div id="companion-qr-container" style="width: 196px; height: 196px; background: #ffffff; border-radius: 10px; padding: 10px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; text-align: center;"></div>
+
+                  <div style="flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 10px;">
+                    <div class="form-group" style="margin: 0;">
+                      <label id="companion-url-label" for="companion-url-display">Direct LAN URL (1-Tap QR Login)</label>
+                      <div style="display: flex; gap: 8px; align-items: center;">
+                        <input type="text" id="companion-url-display" class="hud-input" readonly style="flex: 1; font-family: var(--font-mono); font-size: 0.78rem;" />
+                        <button type="button" id="btn-companion-copy-url" class="hud-btn-ghost sm">Copy</button>
+                      </div>
+                    </div>
+
+                    <div class="form-group" style="margin: 0;">
+                      <label>4-Digit PIN (Manual Entry)</label>
+                      <div style="display: flex; align-items: center; gap: 10px;">
+                        <code id="companion-pin-display" style="font-family: var(--font-mono); font-size: 1.15rem; font-weight: 700; letter-spacing: 0.25em; padding: 4px 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 6px;">----</code>
+                        <span id="companion-server-state" class="input-hint" style="margin: 0;">Stopped</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="companion-error-banner" style="display: none; color: #f87171; font-size: 0.83rem; margin-top: 6px;"></div>
+
+                <div id="companion-firewall-row" style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px;">
+                  <button type="button" id="btn-companion-firewall" class="hud-btn-ghost sm">Allow in Windows Firewall</button>
+                  <span id="companion-firewall-status" class="input-hint" style="margin: 0;">Checking firewall...</span>
+                </div>
+
+                <div class="input-hint" style="margin-top: 6px;">
+                  First time enabling? Click <strong>Allow in Windows Firewall</strong> above (one-click Windows prompt) if your phone cannot reach the URL. On Android Chrome, allow <strong>Nearby devices</strong> in App Permissions if prompted.
+                </div>
+              </div>
+            </div>
+          </div>
+
       </section>
 
       <!-- ============================================================= -->

@@ -65,5 +65,8 @@
     "multiple_main_characters": true,
     "chat_window": [],
     "target_scan": false
-  }
+  },
+  "companion_tabs": [
+    { "id": "quest", "label": "Current Quest", "icon": "📜", "widget": "objectives", "source": "active_quests_and_scratchpad" }
+  ]
 }

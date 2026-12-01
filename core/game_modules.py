@@ -37,6 +37,38 @@ def is_safe_localhost_url(url: str) -> bool:
 
 ALLOWED_PROVIDER_TYPES = {"vision_hud", "native_file", "localhost_http", "none"}
 ALLOWED_INPUT_MODES = {"autonomous", "spotter_only"}
+VALID_COMPANION_WIDGETS = ("inventory", "plotter", "projects", "objectives")
+
+
+def sanitize_companion_tabs(raw_tabs: Any) -> List[Dict[str, str]]:
+    """Validates and normalizes declarative `companion_tabs` entries from a game module."""
+    if not isinstance(raw_tabs, list):
+        return []
+    clean: List[Dict[str, str]] = []
+    seen_ids = {"hud"}
+    for item in raw_tabs:
+        if not isinstance(item, dict):
+            continue
+        tab_id = str(item.get("id") or "").strip().lower()
+        widget = str(item.get("widget") or "").strip().lower()
+        label = str(item.get("label") or "").strip()
+        icon = str(item.get("icon") or "").strip() or "📋"
+        source = str(item.get("source") or "").strip()
+        if not tab_id or tab_id in seen_ids:
+            continue
+        if widget not in VALID_COMPANION_WIDGETS:
+            continue
+        if not label or not source:
+            continue
+        seen_ids.add(tab_id)
+        clean.append({
+            "id": tab_id,
+            "label": label,
+            "icon": icon,
+            "widget": widget,
+            "source": source,
+        })
+    return clean
 
 # Generic 3rd-party localhost telemetry bridges (game-specific companion processes live in `.aethermodule.json`)
 KNOWN_COMPANION_BRIDGES: List[Dict[str, Any]] = [
@@ -136,6 +168,9 @@ def load_all_game_modules(extra_dirs: Optional[List[str]] = None) -> Dict[str, D
             if not loaded:
                 return
             mod_id, data = loaded
+            prev = modules_by_key.get(mod_id)
+            if isinstance(prev, dict) and "companion_tabs" not in data and "companion_tabs" in prev:
+                data["companion_tabs"] = list(prev["companion_tabs"])
             modules_by_key[mod_id] = data
             for alias in data.get("game_ids") or []:
                 norm_alias = _normalize_id(str(alias))
@@ -643,6 +678,8 @@ def validate_game_module(raw_data: Any) -> Tuple[bool, Optional[Dict[str, Any]],
         sanitized["steam_appid"] = raw_data["steam_appid"]
     if isinstance(raw_data.get("ui_capabilities"), dict):
         sanitized["ui_capabilities"] = dict(raw_data["ui_capabilities"])
+    if isinstance(raw_data.get("companion_tabs"), list):
+        sanitized["companion_tabs"] = sanitize_companion_tabs(raw_data["companion_tabs"])
     if isinstance(raw_data.get("news_feed"), dict) and raw_data["news_feed"].get("url"):
         sanitized["news_feed"] = dict(raw_data["news_feed"])
     if isinstance(raw_data.get("stt_corrections"), dict):

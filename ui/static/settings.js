@@ -806,6 +806,7 @@ async function loadSettingsUI() {
   await loadVoicesUI(config);
   await loadOAuthStatusUI();
   await loadAudioDuckingUI();
+  await loadCompanionDeckSettings();
 }
 
 function showOAuthFeedback(msg, isError = false) {
@@ -1954,6 +1955,7 @@ if (typeof document !== "undefined") {
     wireModelRefreshButton();
     wireTtsChangeListener();
     wireOAuthAccountButtons();
+    wireCompanionDeckControls();
     loadAudioDuckingUI();
   };
 
@@ -1965,8 +1967,190 @@ if (typeof document !== "undefined") {
 
   window.addEventListener("pywebviewready", () => {
     wireOAuthAccountButtons();
+    wireCompanionDeckControls();
     loadSettingsUI();
   });
+}
+
+function updateCompanionConnectedCount(count) {
+  const badge = document.getElementById('companion-connected-badge');
+  if (!badge) return;
+  const n = Number(count || 0);
+  badge.textContent = n === 1 ? '1 device connected' : `${n} devices connected`;
+  badge.className = `step-status-pill ${n > 0 ? 'done' : 'pending'}`;
+}
+
+function renderCompanionDeckStatus(status) {
+  if (!status || typeof status !== 'object') return;
+  const chk = document.getElementById('chk-companion-enabled');
+  const modeSel = document.getElementById('select-companion-mode');
+  const portInp = document.getElementById('input-companion-port');
+  const urlLbl = document.getElementById('companion-url-label');
+  const urlInp = document.getElementById('companion-url-display');
+  const pinEl = document.getElementById('companion-pin-display');
+  const qrEl = document.getElementById('companion-qr-container');
+  const stateEl = document.getElementById('companion-server-state');
+  const errEl = document.getElementById('companion-error-banner');
+  const fwRow = document.getElementById('companion-firewall-row');
+
+  const mode = status.connection_mode === 'tunnel' ? 'tunnel' : 'lan';
+  const tun = (status.tunnel && typeof status.tunnel === 'object') ? status.tunnel : {};
+
+  if (chk) chk.checked = Boolean(status.enabled);
+  if (modeSel) modeSel.value = mode;
+  if (portInp && status.port) portInp.value = String(status.port);
+  if (urlLbl) {
+    urlLbl.textContent = mode === 'tunnel'
+      ? 'HTTPS Tunnel URL (1-Tap QR Login)'
+      : 'Direct LAN URL (1-Tap QR Login)';
+  }
+  if (urlInp) {
+    urlInp.value = status.url || (mode === 'tunnel' && status.enabled ? (tun.message || 'Starting HTTPS tunnel...') : '');
+  }
+  if (pinEl) pinEl.textContent = status.pin || '----';
+  if (qrEl) {
+    if (status.qr_svg) {
+      qrEl.innerHTML = status.qr_svg;
+    } else if (mode === 'tunnel' && status.enabled) {
+      qrEl.innerHTML = `<span style="color:#0b0f19;font-size:0.78rem;font-weight:600;padding:8px;">${escapeSettingsHtml(tun.message || 'Starting HTTPS tunnel...')}</span>`;
+    } else {
+      qrEl.innerHTML = '<span style="color:#64748b;font-size:0.75rem;">QR unavailable</span>';
+    }
+  }
+  if (stateEl) {
+    if (!status.running) {
+      stateEl.textContent = 'Stopped (enable toggle to start)';
+      stateEl.style.color = '';
+    } else if (mode === 'tunnel') {
+      if (tun.status === 'running') {
+        stateEl.textContent = 'HTTPS Tunnel Connected';
+        stateEl.style.color = '#34d399';
+      } else if (tun.status === 'error') {
+        stateEl.textContent = 'Tunnel Error';
+        stateEl.style.color = '#f87171';
+      } else {
+        stateEl.textContent = tun.message || 'Connecting HTTPS tunnel...';
+        stateEl.style.color = '#fbbf24';
+      }
+    } else {
+      stateEl.textContent = `Listening on ${status.lan_ip || 'LAN'}:${status.port}`;
+      stateEl.style.color = '#34d399';
+    }
+  }
+  if (errEl) {
+    if (status.error) {
+      errEl.textContent = String(status.error);
+      errEl.style.display = 'block';
+    } else {
+      errEl.textContent = '';
+      errEl.style.display = 'none';
+    }
+  }
+  if (fwRow) {
+    fwRow.style.display = mode === 'tunnel' ? 'none' : 'flex';
+  }
+  const fwStatusEl = document.getElementById('companion-firewall-status');
+  const fwBtn = document.getElementById('btn-companion-firewall');
+  if (fwStatusEl && status.firewall) {
+    const fw = status.firewall;
+    fwStatusEl.textContent = fw.message || '';
+    fwStatusEl.style.color = fw.blocked ? '#f87171' : (fw.allowed ? '#34d399' : '#fbbf24');
+    if (fwBtn) {
+      fwBtn.textContent = fw.blocked ? 'Fix Blocked Firewall Rule' : (fw.allowed ? 'Re-apply Firewall Rule' : 'Allow in Windows Firewall');
+    }
+  }
+  updateCompanionConnectedCount(status.connected_count || 0);
+}
+
+async function loadCompanionDeckSettings() {
+  if (typeof window === "undefined" || !window.pywebview || !window.pywebview.api || !window.pywebview.api.get_companion_deck_status) {
+    return;
+  }
+  try {
+    const status = await window.pywebview.api.get_companion_deck_status();
+    renderCompanionDeckStatus(status);
+  } catch (err) {
+    console.warn("Could not load Companion Deck status:", err);
+  }
+}
+
+function wireCompanionDeckControls() {
+  const chk = document.getElementById('chk-companion-enabled');
+  const modeSel = document.getElementById('select-companion-mode');
+  const portInp = document.getElementById('input-companion-port');
+  const regenBtn = document.getElementById('btn-companion-regen');
+  const copyBtn = document.getElementById('btn-companion-copy-url');
+
+  const applyCompanionConfig = async () => {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.set_companion_deck_enabled) return;
+    const portVal = portInp ? parseInt(portInp.value, 10) : 8765;
+    const validPort = Number.isFinite(portVal) && portVal >= 1024 && portVal <= 65535 ? portVal : null;
+    const modeVal = modeSel ? modeSel.value : null;
+    const status = await window.pywebview.api.set_companion_deck_enabled(
+      chk ? chk.checked : false,
+      validPort,
+      modeVal
+    );
+    renderCompanionDeckStatus(status);
+  };
+
+  if (chk && chk.dataset.wired !== "true") {
+    chk.dataset.wired = "true";
+    chk.addEventListener("change", applyCompanionConfig);
+  }
+
+  if (modeSel && modeSel.dataset.wired !== "true") {
+    modeSel.dataset.wired = "true";
+    modeSel.addEventListener("change", applyCompanionConfig);
+  }
+
+  if (portInp && portInp.dataset.wired !== "true") {
+    portInp.dataset.wired = "true";
+    portInp.addEventListener("change", async () => {
+      const portVal = parseInt(portInp.value, 10);
+      if (!Number.isFinite(portVal) || portVal < 1024 || portVal > 65535) return;
+      await applyCompanionConfig();
+    });
+  }
+
+  if (regenBtn && regenBtn.dataset.wired !== "true") {
+    regenBtn.dataset.wired = "true";
+    regenBtn.addEventListener("click", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.regenerate_companion_deck_auth) return;
+      const status = await window.pywebview.api.regenerate_companion_deck_auth();
+      renderCompanionDeckStatus(status);
+    });
+  }
+
+  if (copyBtn && copyBtn.dataset.wired !== "true") {
+    copyBtn.dataset.wired = "true";
+    copyBtn.addEventListener("click", async () => {
+      const urlInp = document.getElementById('companion-url-display');
+      const val = urlInp ? urlInp.value : '';
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1500);
+      } catch (_) {}
+    });
+  }
+
+  const fwBtn = document.getElementById('btn-companion-firewall');
+  if (fwBtn && fwBtn.dataset.wired !== "true") {
+    fwBtn.dataset.wired = "true";
+    fwBtn.addEventListener("click", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.allow_companion_firewall_port) return;
+      const portVal = portInp ? parseInt(portInp.value, 10) : 8765;
+      fwBtn.disabled = true;
+      try {
+        await window.pywebview.api.allow_companion_firewall_port(Number.isFinite(portVal) ? portVal : null);
+        await loadCompanionDeckSettings();
+      } finally {
+        fwBtn.disabled = false;
+      }
+    });
+  }
 }
 
 // Packing settings for Save:
@@ -2029,6 +2213,9 @@ if (typeof window !== "undefined") {
   window.renderOAuthStatus = renderOAuthStatus;
   window.wireModelRefreshButton = wireModelRefreshButton;
   window.collectSettingsPayload = collectSettingsPayload;
+  window.updateCompanionConnectedCount = updateCompanionConnectedCount;
+  window.renderCompanionDeckStatus = renderCompanionDeckStatus;
+  window.loadCompanionDeckSettings = loadCompanionDeckSettings;
 }
 
 if (typeof module !== "undefined" && module.exports) {

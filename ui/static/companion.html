@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f19" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Aether Companion Deck</title>
+  <link rel="manifest" href="/companion/manifest.json" />
+  <link rel="icon" type="image/png" href="/companion/icon.png" />
+  <link rel="apple-touch-icon" href="/companion/icon.png" />
+  <link rel="stylesheet" href="/companion/companion.css" />
+</head>
+<body>
+  <!-- PIN Authentication Modal -->
+  <div id="pinModal" class="pin-modal hidden" role="dialog" aria-modal="true" aria-labelledby="pinTitle">
+    <div class="pin-card">
+      <div class="pin-logo">AETHER DECK</div>
+      <h1 id="pinTitle" class="pin-title">Enter 4-Digit PIN</h1>
+      <p class="pin-subtitle">Scan the QR code in Desktop Settings or enter the 4-digit PIN shown on your PC.</p>
+      <form id="pinForm" class="pin-form" autocomplete="off">
+        <input
+          id="pinInput"
+          type="password"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          maxlength="4"
+          placeholder="••••"
+          aria-label="4-digit PIN"
+          required
+        />
+        <button id="pinSubmitBtn" type="submit" class="btn-primary">Unlock Companion</button>
+      </form>
+      <div id="pinError" class="pin-error hidden" role="alert"></div>
+    </div>
+  </div>
+
+  <!-- Top Status Bar -->
+  <header class="top-bar">
+    <div class="top-left">
+      <span id="connDot" class="conn-dot reconnecting" aria-hidden="true"></span>
+      <span id="connLabel" class="conn-label">Connecting</span>
+    </div>
+    <div id="activeGameBadge" class="game-badge">No Active Game</div>
+    <button id="wakeLockBtn" type="button" class="wake-btn" aria-pressed="false" title="Keep Screen Awake">
+      <span id="wakeIcon">☀️</span>
+      <span id="wakeText">Awake: Off</span>
+    </button>
+  </header>
+
+  <!-- Main Scrollable Viewport -->
+  <main class="main-content">
+    <!-- UNIVERSAL WIDGET: HUD -->
+    <section id="pane-hud" class="tab-pane active" aria-label="Live HUD">
+      <div class="hud-orb-card">
+        <div id="hudStateRing" class="hud-state-ring standby">
+          <div class="hud-orb-core">
+            <span id="hudStateLabel" class="hud-state-label">STANDBY</span>
+            <span id="hudStateSub" class="hud-state-sub">Ready</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="speech-card">
+        <div class="speech-card-header">
+          <span class="speech-kicker">LIVE SPEECH SYNC</span>
+          <span id="liveSpeakerBadge" class="speaker-badge hidden">Aether</span>
+        </div>
+        <p id="liveSpeechText" class="live-speech-text muted">Waiting for Aether…</p>
+      </div>
+
+      <div class="history-section">
+        <div class="section-header">
+          <span>Recent Transcript</span>
+          <button id="refreshBtn" type="button" class="btn-ghost-sm">Refresh</button>
+        </div>
+        <div id="transcriptList" class="transcript-list">
+          <div class="empty-state">No recent utterances yet.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- WIDGET: INVENTORY -->
+    <section id="pane-widget-inventory" class="tab-pane hidden" aria-label="Inventory">
+      <div class="card">
+        <div class="capacity-row">
+          <span id="invTitle" class="card-title">Cargo / Inventory</span>
+          <span id="invCapacityText" class="capacity-text">0 items</span>
+        </div>
+        <div id="invBarWrap" class="progress-track hidden">
+          <div id="invBarFill" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div class="inv-controls">
+          <input id="invSearchInput" type="search" class="search-input" placeholder="Search items…" autocomplete="off" />
+          <button id="invSortBtn" type="button" class="btn-ghost-sm">Sort: Count</button>
+        </div>
+      </div>
+      <div id="inventoryList" class="item-list">
+        <div class="empty-state">Cargo hold is empty.</div>
+      </div>
+    </section>
+
+    <!-- WIDGET: PLOTTER -->
+    <section id="pane-widget-plotter" class="tab-pane hidden" aria-label="Route Planning">
+      <div class="route-pills" role="tablist">
+        <button type="button" class="route-pill active" data-route="neutron">Neutron</button>
+        <button type="button" class="route-pill" data-route="cargo">Cargo Vector</button>
+        <button type="button" class="route-pill" data-route="xeno">Xeno-Survey</button>
+      </div>
+
+      <div id="routeNextHopCard" class="next-hop-card">
+        <div class="empty-state">No plotted route in this mode.</div>
+      </div>
+
+      <div class="section-header">
+        <span id="routeListTitle">Route Hops</span>
+        <span id="routeSummaryBadge" class="badge-muted"></span>
+      </div>
+      <div id="routeHopsList" class="hop-list"></div>
+    </section>
+
+    <!-- WIDGET: PROJECTS -->
+    <section id="pane-widget-projects" class="tab-pane hidden" aria-label="Projects">
+      <div id="constructionList" class="construction-list">
+        <div class="empty-state">No active construction projects detected.</div>
+      </div>
+    </section>
+
+    <!-- WIDGET: OBJECTIVES (Current Quest / Scratchpad) -->
+    <section id="pane-widget-objectives" class="tab-pane hidden" aria-label="Objectives">
+      <div id="objectivesContainer" class="objectives-container">
+        <div class="card">
+          <div class="empty-state">No active quest tracked yet. Ask Aether: 'Track my current quest' or check your quest log.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- WIDGET: TTRPG PARTY & INITIATIVE -->
+    <section id="pane-widget-ttrpg-party" class="tab-pane hidden" aria-label="TTRPG Party">
+      <div id="ttrpgInitiativeCard" class="card hidden"></div>
+      <div id="ttrpgPartyList" class="ttrpg-party-list">
+        <div class="empty-state">No party characters loaded in this campaign yet.</div>
+      </div>
+    </section>
+
+    <!-- WIDGET: TTRPG CHARACTER INVENTORY -->
+    <section id="pane-widget-ttrpg-inventory" class="tab-pane hidden" aria-label="TTRPG Gear">
+      <div id="ttrpgCharPills" class="ttrpg-char-pills"></div>
+      <div class="card">
+        <div class="capacity-row">
+          <span id="ttrpgInvTitle" class="card-title">Character Gear</span>
+          <span id="ttrpgCurrencyText" class="capacity-text"></span>
+        </div>
+        <div class="inv-controls">
+          <input id="ttrpgInvSearch" type="search" class="search-input" placeholder="Search gear…" autocomplete="off" />
+        </div>
+      </div>
+      <div id="ttrpgInventoryList" class="item-list">
+        <div class="empty-state">No items in inventory.</div>
+      </div>
+    </section>
+
+    <!-- WIDGET: TTRPG QUEST & JOURNAL -->
+    <section id="pane-widget-ttrpg-journal" class="tab-pane hidden" aria-label="TTRPG Quest">
+      <div id="ttrpgJournalContainer" class="objectives-container">
+        <div class="card">
+          <div class="empty-state">No campaign quest or journal entries yet.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Dynamically Rendered Bottom Tab Bar -->
+  <nav id="companion-tab-bar" class="bottom-nav" aria-label="Companion Sections"></nav>
+
+  <div id="toastBanner" class="toast hidden" role="status"></div>
+  <script src="/companion/companion.js"></script>
+</body>
+</html>
