@@ -8,7 +8,9 @@ import copy
 import json
 import os
 import secrets
+import socket
 import tempfile
+import uuid
 from typing import Any, Dict, List, Optional
 
 from security.crypto import protect_secret, unprotect_secret
@@ -243,6 +245,7 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
         normalize_vr_hud_offset_x,
         normalize_vr_hud_offset_y,
         normalize_vr_hud_scale,
+        normalize_vr_opacity,
         normalize_vr_pitch,
         normalize_vr_roll,
         normalize_vr_wrist_smoothing,
@@ -274,6 +277,20 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     ui_cfg["vr_wrist_smoothing"] = normalize_vr_wrist_smoothing(ui_cfg.get("vr_wrist_smoothing", 0.60))
     ui_cfg["vr_hmd_smoothing"] = normalize_vr_hmd_smoothing(ui_cfg.get("vr_hmd_smoothing", 0.60))
     ui_cfg["vr_runtime"] = normalize_vr_runtime(ui_cfg.get("vr_runtime", "auto"))
+    ui_cfg["vr_opacity"] = normalize_vr_opacity(ui_cfg.get("vr_opacity", 0.95))
+    if not isinstance(ui_cfg.get("vr_profiles"), dict):
+        ui_cfg["vr_profiles"] = {}
+    if not isinstance(ui_cfg.get("vr_presets"), dict):
+        ui_cfg["vr_presets"] = {}
+    ui_cfg["vr_preset_auto_switch"] = bool(ui_cfg.get("vr_preset_auto_switch", False))
+
+    vr_reset_hotkey = ui_cfg.get("vr_reset_hotkey") or cfg.get("vr_reset_hotkey") or "Ctrl+Alt+R"
+    ui_cfg["vr_reset_hotkey"] = vr_reset_hotkey
+    ui_cfg["vr_reset_key_display"] = ui_cfg.get("vr_reset_key_display") or vr_reset_hotkey
+    ui_cfg["vr_reset_vk"] = ui_cfg.get("vr_reset_vk") if "vr_reset_vk" in ui_cfg else 0x52
+    vr_reset_mods = ui_cfg.get("vr_reset_modifiers") if "vr_reset_modifiers" in ui_cfg else ["Control", "Alt"]
+    ui_cfg["vr_reset_modifiers"] = list(vr_reset_mods or [])
+    ui_cfg["vr_reset_hotkey_enabled"] = bool(ui_cfg.get("vr_reset_hotkey_enabled", True))
 
     hud_mode_hotkey = ui_cfg.get("hud_mode_hotkey") or cfg.get("hud_mode_hotkey") or "Ctrl+Space"
     ui_cfg["hud_mode_hotkey"] = hud_mode_hotkey
@@ -609,6 +626,24 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
     raw_mode = str(cd_cfg.get("connection_mode") or "lan").strip().lower()
     cd_cfg["connection_mode"] = raw_mode if raw_mode in ("lan", "tunnel") else "lan"
 
+    # Cross-Device Google Drive Sync (machine-local identity & cursor metadata)
+    sync_cfg = cfg.setdefault("sync", {})
+    if not isinstance(sync_cfg, dict):
+        sync_cfg = {}
+        cfg["sync"] = sync_cfg
+    sync_cfg["enabled"] = bool(sync_cfg.get("enabled", False))
+    sync_cfg["auto_sync_on_startup"] = bool(sync_cfg.get("auto_sync_on_startup", True))
+    sync_cfg["auto_sync_on_shutdown"] = bool(sync_cfg.get("auto_sync_on_shutdown", True))
+    if not str(sync_cfg.get("device_id") or "").strip():
+        sync_cfg["device_id"] = str(uuid.uuid4())
+    if not str(sync_cfg.get("device_name") or "").strip():
+        sync_cfg["device_name"] = socket.gethostname() or "Aether-PC"
+    sync_cfg.setdefault("last_synced_utc", "")
+    if not isinstance(sync_cfg.get("last_synced_hashes"), dict):
+        sync_cfg["last_synced_hashes"] = {}
+    sync_cfg.setdefault("drive_folder_id", "")
+    sync_cfg["use_appdata"] = bool(sync_cfg.get("use_appdata", False))
+
     return cfg
 
 
@@ -789,7 +824,7 @@ class ConfigManager:
                 api_sec["pipeline_mode"] = pipe_val
 
             # Apply nested dictionary updates
-            for section in ("api", "audio", "vision", "security", "ui", "user", "models", "hardware_telemetry"):
+            for section in ("api", "audio", "vision", "security", "ui", "user", "models", "hardware_telemetry", "sync"):
                 if section in updates and isinstance(updates[section], dict):
                     sec_copy = dict(updates[section])
                     sec_copy.pop("new_api_key", None)

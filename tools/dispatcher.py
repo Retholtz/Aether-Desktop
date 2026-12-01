@@ -38,6 +38,7 @@ from tools.os_controls import (
     register_monitoring_task,
     list_active_monitors,
     send_desktop_notification,
+    adjust_vr_hud,
 )
 try:
     import win32gui
@@ -925,6 +926,33 @@ SEND_DESKTOP_NOTIFICATION_DECLARATION = {
             }
         },
         "required": ["title", "message"]
+    }
+}
+
+ADJUST_VR_HUD_DECLARATION = {
+    "name": "adjust_vr_hud",
+    "description": (
+        "Adjusts the 3D VR HUD overlay position, scale, rotation, opacity, or switches/resets/recenters it. "
+        "Use when the user asks naturally to move, tilt, resize, dim/brighten, recenter, reset, or switch presets on the VR HUD."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "action": {
+                "type": "STRING",
+                "description": "One of 'nudge', 'reset', 'recenter', or 'preset'."
+            },
+            "dx": {"type": "NUMBER", "description": "Horizontal delta in meters (negative=left, positive=right)."},
+            "dy": {"type": "NUMBER", "description": "Vertical delta in meters (negative=down, positive=up)."},
+            "dz": {"type": "NUMBER", "description": "Depth delta in meters (negative=closer, positive=farther/back)."},
+            "d_scale": {"type": "NUMBER", "description": "Scale multiplier delta (e.g. +0.10 or -0.10)."},
+            "d_yaw": {"type": "NUMBER", "description": "Yaw delta in degrees."},
+            "d_pitch": {"type": "NUMBER", "description": "Pitch tilt delta in degrees."},
+            "d_roll": {"type": "NUMBER", "description": "Roll bank delta in degrees."},
+            "d_opacity": {"type": "NUMBER", "description": "Opacity delta in [-0.80, +0.80] (negative=more transparent)."},
+            "preset_name": {"type": "STRING", "description": "Preset name when action='preset' (e.g. 'Combat', 'Exploration', 'Docked')."}
+        },
+        "required": ["action"]
     }
 }
 
@@ -1943,6 +1971,7 @@ def get_all_tool_declarations() -> List[dict]:
         LIST_BACKGROUND_MONITORS_DECLARATION,
         LIST_ACTIVE_MONITORS_DECLARATION,
         SEND_DESKTOP_NOTIFICATION_DECLARATION,
+        ADJUST_VR_HUD_DECLARATION,
         EXPORT_DOSSIER_DECLARATION,
         DELEGATE_MODERATE_TASK_DECLARATION,
         DELEGATE_HEAVY_TASK_DECLARATION,
@@ -2097,6 +2126,7 @@ class ToolDispatcher:
             SEARCH_PAST_SESSIONS_DECLARATION,
             EXECUTE_AUTOMATION_SCRIPT_DECLARATION,
             SEND_DESKTOP_NOTIFICATION_DECLARATION,
+            ADJUST_VR_HUD_DECLARATION,
             EXPORT_DOSSIER_DECLARATION,
             DELEGATE_MODERATE_TASK_DECLARATION,
             DELEGATE_HEAVY_TASK_DECLARATION,
@@ -3188,6 +3218,26 @@ class ToolDispatcher:
                     "message": message,
                     "result": res_msg
                 }
+
+            elif fn_name == "adjust_vr_hud":
+                vr_res = adjust_vr_hud(
+                    action=str(args.get("action", "nudge")),
+                    dx=float(args.get("dx", 0.0) or 0.0),
+                    dy=float(args.get("dy", 0.0) or 0.0),
+                    dz=float(args.get("dz", 0.0) or 0.0),
+                    d_scale=float(args.get("d_scale", 0.0) or 0.0),
+                    d_yaw=float(args.get("d_yaw", 0.0) or 0.0),
+                    d_pitch=float(args.get("d_pitch", 0.0) or 0.0),
+                    d_roll=float(args.get("d_roll", 0.0) or 0.0),
+                    d_opacity=float(args.get("d_opacity", 0.0) or 0.0),
+                    preset_name=str(args.get("preset_name", "") or ""),
+                )
+                self.notify("chat_event", {
+                    "type": "tool",
+                    "name": "VR HUD",
+                    "content": f"🥽 [VR HUD] {vr_res.get('message') or vr_res.get('status') or 'Updated VR HUD.'}"
+                })
+                return vr_res
 
             elif fn_name == "export_research_dossier":
                 title = str(args.get("title", "Research_Dossier")).strip() or "Research_Dossier"

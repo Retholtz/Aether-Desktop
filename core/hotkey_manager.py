@@ -412,12 +412,16 @@ class HotkeyManager:
         on_ptt_toggle: Optional[Callable[[], None]] = None,
         on_hud_mode_cycle: Optional[Callable[[], None]] = None,
         on_game_mode_toggle: Optional[Callable[[], None]] = None,
+        on_vr_hud_reset: Optional[Callable[[], None]] = None,
+        is_vr_active: Optional[Callable[[], bool]] = None,
         config_getter: Optional[Callable[[], dict]] = None,
     ):
         self.on_ptt_change = on_ptt_change
         self.on_ptt_toggle = on_ptt_toggle
         self.on_hud_mode_cycle = on_hud_mode_cycle
         self.on_game_mode_toggle = on_game_mode_toggle
+        self.on_vr_hud_reset = on_vr_hud_reset
+        self.is_vr_active = is_vr_active
         self.config_getter = config_getter or (lambda: {})
 
         self.enabled = False
@@ -441,6 +445,13 @@ class HotkeyManager:
         self.game_mode_modifiers: List[str] = ["Control", "Shift"]
         self.game_mode_display: str = "Ctrl+Shift+G"
         self._is_game_mode_key_down = False
+
+        # VR HUD Safety-Net Reset Hotkey (default Ctrl+Alt+R, only fires when VR is active)
+        self.vr_reset_hotkey_enabled: bool = True
+        self.vr_reset_vk: Optional[int] = 0x52  # VK for 'R'
+        self.vr_reset_modifiers: List[str] = ["Control", "Alt"]
+        self.vr_reset_display: str = "Ctrl+Alt+R"
+        self._is_vr_reset_key_down = False
 
         self._is_key_down = False
         self._is_gamepad_down = False
@@ -534,11 +545,24 @@ class HotkeyManager:
             gm_key_str = ui_cfg.get("game_mode_hotkey", "Ctrl+Shift+G")
             self.game_mode_vk, self.game_mode_modifiers = parse_keybind_string(gm_key_str)
 
+        # VR HUD Reset safety-net hotkey settings
+        self.vr_reset_hotkey_enabled = bool(ui_cfg.get("vr_reset_hotkey_enabled", True))
+        self.vr_reset_display = ui_cfg.get("vr_reset_key_display", "Ctrl+Alt+R")
+        explicit_vr_vk = ui_cfg.get("vr_reset_vk")
+        explicit_vr_mods = ui_cfg.get("vr_reset_modifiers")
+        if explicit_vr_vk is not None:
+            self.vr_reset_vk = int(explicit_vr_vk)
+            self.vr_reset_modifiers = list(explicit_vr_mods or [])
+        else:
+            vr_key_str = ui_cfg.get("vr_reset_hotkey", "Ctrl+Alt+R")
+            self.vr_reset_vk, self.vr_reset_modifiers = parse_keybind_string(vr_key_str)
+
         self.enabled = (self.audio_mode == "ptt")
         self._is_key_down = False
         self._is_gamepad_down = False
         self._is_hud_key_down = False
         self._is_game_mode_key_down = False
+        self._is_vr_reset_key_down = False
         if self._running and self.enabled and (self.ptt_gamepad_mask or self.ptt_controller_binding):
             self._ensure_gamepad_thread()
         if self._running and self.enabled and self.target_vk in MOUSE_PTT_VKS:
@@ -682,6 +706,26 @@ class HotkeyManager:
                                 )
                     elif is_up:
                         self._is_game_mode_key_down = False
+
+                # 2b. Check VR HUD Safety-Net Reset Hotkey (only fires when VR is active)
+                if self.vr_reset_hotkey_enabled and self.vr_reset_vk is not None and vk == self.vr_reset_vk:
+                    if is_down:
+                        if self._check_modifiers(self.vr_reset_modifiers):
+                            if not self._is_vr_reset_key_down:
+                                vr_active = True
+                                if callable(self.is_vr_active):
+                                    try:
+                                        vr_active = bool(self.is_vr_active())
+                                    except Exception:
+                                        vr_active = False
+                                if vr_active:
+                                    self._is_vr_reset_key_down = True
+                                    self._dispatch_callback(
+                                        self.on_vr_hud_reset,
+                                        log_msg="[VR HUD HOTKEY] Key down -> Reset VR HUD to defaults",
+                                    )
+                    elif is_up:
+                        self._is_vr_reset_key_down = False
 
                 # 3. Check Push-to-Talk Hotkey (active when audio mode is PTT)
                 if self.enabled and vk == self.target_vk:

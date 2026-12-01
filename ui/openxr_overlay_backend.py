@@ -353,7 +353,19 @@ class OpenXRLayerSharedMem:
             self._hdr.visible = 1 if visible else 0
             self.touch_heartbeat()
 
-    def write_transform(self, anchor: str, mat_3x4: List[List[float]], width_m: float, height_m: float) -> None:
+    def set_alpha(self, alpha: float) -> None:
+        if self._hdr is not None:
+            self._hdr.alpha = float(max(0.0, min(1.0, alpha)))
+            self.touch_heartbeat()
+
+    def write_transform(
+        self,
+        anchor: str,
+        mat_3x4: List[List[float]],
+        width_m: float,
+        height_m: float,
+        alpha: Optional[float] = None,
+    ) -> None:
         if self._hdr is None:
             return
         (qx, qy, qz, qw), (px, py, pz) = mat34_to_xr_pose(mat_3x4)
@@ -367,7 +379,8 @@ class OpenXRLayerSharedMem:
         self._hdr.quat[3] = qw
         self._hdr.width_m = float(width_m)
         self._hdr.height_m = float(height_m)
-        self._hdr.alpha = 1.0
+        if alpha is not None:
+            self._hdr.alpha = float(max(0.0, min(1.0, alpha)))
         self.touch_heartbeat()
 
     def write_rgba(self, rgba_bytes: bytes, width: int, height: int) -> None:
@@ -471,6 +484,12 @@ class OpenXROverlayBackend(VROverlayBackend):
             return None
         return self._shm.get_hmd_pose()
 
+    def get_hmd_model_name(self) -> str:
+        name = str(self._runtime_info.get("name") or "").strip()
+        if self._runtime_info.get("configured") and name and name.lower() != "none":
+            return name
+        return "default_hmd"
+
     def ensure_overlay(self, key: str, name: str, sort_order: int = 100) -> bool:
         if not self._connected:
             return False
@@ -481,6 +500,7 @@ class OpenXROverlayBackend(VROverlayBackend):
                 "mat": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, -1.25]],
                 "width_m": 0.4,
                 "aspect": 1.0,
+                "alpha": 0.95,
             }
         return True
 
@@ -488,13 +508,27 @@ class OpenXROverlayBackend(VROverlayBackend):
         if key in self._overlays:
             self._active_key = key
             ov = self._overlays[key]
-            self._shm.write_transform(ov["anchor"], ov["mat"], ov["width_m"], ov["width_m"] * ov["aspect"])
+            self._shm.write_transform(
+                ov["anchor"],
+                ov["mat"],
+                ov["width_m"],
+                ov["width_m"] * ov["aspect"],
+                alpha=ov.get("alpha", 0.95),
+            )
             self._shm.set_visible(True)
 
     def hide_overlay(self, key: str) -> None:
         if self._active_key == key:
             self._active_key = None
             self._shm.set_visible(False)
+
+    def set_overlay_alpha(self, key: str, alpha: float) -> None:
+        clamped = float(max(0.0, min(1.0, alpha)))
+        ov = self._overlays.get(key)
+        if ov is not None:
+            ov["alpha"] = clamped
+        if self._active_key is None or self._active_key == key:
+            self._shm.set_alpha(clamped)
 
     def set_overlay_rgba(self, key: str, rgba_bytes: bytes, width: int, height: int) -> None:
         ov = self._overlays.get(key)
@@ -503,7 +537,13 @@ class OpenXROverlayBackend(VROverlayBackend):
         w, h = max(1, int(width)), max(1, int(height))
         ov["aspect"] = float(h) / float(w)
         if self._active_key is None or self._active_key == key:
-            self._shm.write_transform(ov["anchor"], ov["mat"], ov["width_m"], ov["width_m"] * ov["aspect"])
+            self._shm.write_transform(
+                ov["anchor"],
+                ov["mat"],
+                ov["width_m"],
+                ov["width_m"] * ov["aspect"],
+                alpha=ov.get("alpha", 0.95),
+            )
             self._shm.write_rgba(rgba_bytes, w, h)
 
     def set_overlay_transform(
@@ -521,7 +561,13 @@ class OpenXROverlayBackend(VROverlayBackend):
         ov["mat"] = mat_3x4
         ov["width_m"] = float(width_m)
         if self._active_key is None or self._active_key == key:
-            self._shm.write_transform(anchor, mat_3x4, float(width_m), float(width_m) * ov["aspect"])
+            self._shm.write_transform(
+                anchor,
+                mat_3x4,
+                float(width_m),
+                float(width_m) * ov["aspect"],
+                alpha=ov.get("alpha", 0.95),
+            )
 
 
 class CompositeVRBackend(VROverlayBackend):
@@ -665,3 +711,12 @@ class CompositeVRBackend(VROverlayBackend):
     ) -> None:
         if self._active is not None:
             self._active.set_overlay_transform(key, anchor, mat_3x4, width_m, curvature=curvature)
+
+    def set_overlay_alpha(self, key: str, alpha: float) -> None:
+        if self._active is not None and hasattr(self._active, "set_overlay_alpha"):
+            self._active.set_overlay_alpha(key, alpha)
+
+    def get_hmd_model_name(self) -> str:
+        if self._active is not None and hasattr(self._active, "get_hmd_model_name"):
+            return self._active.get_hmd_model_name()
+        return "default_hmd"

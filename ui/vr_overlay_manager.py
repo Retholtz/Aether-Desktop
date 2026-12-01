@@ -14,8 +14,10 @@ manager without duplicating any 3D math, capture, or HUD lifecycle logic.
 
 from __future__ import annotations
 
+import copy
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -57,6 +59,7 @@ DEFAULT_VR_SETTINGS: Dict[str, Any] = {
     "vr_y": -0.12,
     "vr_depth": 1.25,
     "vr_scale": 1.00,
+    "vr_opacity": 0.95,
     "vr_curvature": 0.12,
     "vr_yaw": 0.0,
     "vr_pitch": 0.0,
@@ -65,6 +68,54 @@ DEFAULT_VR_SETTINGS: Dict[str, Any] = {
     "vr_wrist_smoothing": 0.60,
     "vr_hmd_smoothing": 0.60,
     "vr_runtime": "auto",
+}
+
+DEFAULT_VR_PRESETS: Dict[str, Dict[str, Any]] = {
+    "Combat": {
+        "name": "Combat",
+        "hud_mode": "mini",
+        "vr_anchor": "cockpit",
+        "vr_x": 0.32,
+        "vr_y": -0.26,
+        "vr_depth": 1.45,
+        "vr_scale": 0.80,
+        "vr_opacity": 0.72,
+        "vr_curvature": 0.08,
+        "vr_yaw": -12.0,
+        "vr_pitch": 5.0,
+        "vr_roll": 0.0,
+        "builtin": True,
+    },
+    "Exploration": {
+        "name": "Exploration",
+        "hud_mode": "normal",
+        "vr_anchor": "cockpit",
+        "vr_x": 0.0,
+        "vr_y": -0.14,
+        "vr_depth": 1.30,
+        "vr_scale": 1.00,
+        "vr_opacity": 0.92,
+        "vr_curvature": 0.12,
+        "vr_yaw": 0.0,
+        "vr_pitch": 0.0,
+        "vr_roll": 0.0,
+        "builtin": True,
+    },
+    "Docked": {
+        "name": "Docked",
+        "hud_mode": "max",
+        "vr_anchor": "cockpit",
+        "vr_x": 0.0,
+        "vr_y": -0.06,
+        "vr_depth": 1.05,
+        "vr_scale": 1.20,
+        "vr_opacity": 0.98,
+        "vr_curvature": 0.16,
+        "vr_yaw": 0.0,
+        "vr_pitch": 0.0,
+        "vr_roll": 0.0,
+        "builtin": True,
+    },
 }
 
 # Base physical quad width (meters) at depth = 1.35 m and vr_hud_scale = 1.0
@@ -170,6 +221,29 @@ def normalize_vr_hmd_smoothing(val: Any) -> float:
     except (TypeError, ValueError):
         v = 0.60
     return round(max(0.0, min(0.95, v)), 2)
+
+
+def normalize_vr_opacity(val: Any) -> float:
+    """Clamps VR overlay opacity (alpha) to [0.20, 1.00] (default 0.95)."""
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        v = 0.95
+    return round(max(0.20, min(1.00, v)), 2)
+
+
+def normalize_headset_key(raw: Any) -> str:
+    """Normalizes an HMD model string into a safe profile key (fallback 'default_hmd')."""
+    s = re.sub(r"[^a-z0-9]+", "_", str(raw or "").strip().lower()).strip("_")
+    if not s or s in ("none", "unknown", "default"):
+        return "default_hmd"
+    return s
+
+
+def normalize_game_slot(game_id: Any) -> str:
+    """Normalizes a game_id into a safe per-game VR profile slot (fallback 'default')."""
+    s = re.sub(r"[^a-z0-9_]+", "_", str(game_id or "").strip().lower()).strip("_")
+    return s or "default"
 
 
 def _mat33_to_quat(m: List[List[float]]) -> Tuple[float, float, float, float]:
@@ -821,6 +895,12 @@ class VROverlayBackend:
     ) -> None:
         pass
 
+    def set_overlay_alpha(self, key: str, alpha: float) -> None:
+        pass
+
+    def get_hmd_model_name(self) -> str:
+        return "default_hmd"
+
 
 class _D3D11TextureUploader:
     """
@@ -1131,6 +1211,7 @@ class OpenVROverlayBackend(VROverlayBackend):
         self._last_dims: Dict[str, Tuple[int, int]] = {}
         self._fov_tangents = DEFAULT_FOV_TANGENTS
         self._logged_errors: set = set()
+        self._hmd_model_name: str = "default_hmd"
         self._d3d11 = _D3D11TextureUploader() if (use_d3d11 and sys.platform == "win32") else None
 
     def _log_once(self, tag: str, msg: str, *args) -> None:
@@ -1173,7 +1254,17 @@ class OpenVROverlayBackend(VROverlayBackend):
                 self._fov_tangents = compute_safe_fov_tangents(l_proj, r_proj)
             except Exception:
                 self._fov_tangents = DEFAULT_FOV_TANGENTS
-            logger.info("Connected to OpenVR overlay compositor (FOV tangents=%s).", self._fov_tangents)
+            try:
+                hmd_idx = getattr(openvr, "k_unTrackedDeviceIndex_Hmd", 0)
+                model_str = ""
+                if hasattr(self._vr_sys, "getStringTrackedDeviceProperty") and hasattr(openvr, "Prop_ModelNumber_String"):
+                    model_str = str(self._vr_sys.getStringTrackedDeviceProperty(hmd_idx, openvr.Prop_ModelNumber_String) or "").strip()
+                    if not model_str and hasattr(openvr, "Prop_ManufacturerName_String"):
+                        model_str = str(self._vr_sys.getStringTrackedDeviceProperty(hmd_idx, openvr.Prop_ManufacturerName_String) or "").strip()
+                self._hmd_model_name = model_str or "default_hmd"
+            except Exception:
+                self._hmd_model_name = "default_hmd"
+            logger.info("Connected to OpenVR overlay compositor (HMD=%s, FOV tangents=%s).", self._hmd_model_name, self._fov_tangents)
             return True
         except Exception as exc:
             logger.debug("OpenVR connect skipped/retrying: %s", exc)
@@ -1202,6 +1293,10 @@ class OpenVROverlayBackend(VROverlayBackend):
             except Exception:
                 pass
         self._vr_sys = None
+        self._hmd_model_name = "default_hmd"
+
+    def get_hmd_model_name(self) -> str:
+        return self._hmd_model_name or "default_hmd"
 
     def poll_events(self) -> bool:
         if self._vr_sys is None or self._openvr is None:
@@ -1294,6 +1389,14 @@ class OpenVROverlayBackend(VROverlayBackend):
                 self._vr_overlay.hideOverlay(handle)
             except Exception:
                 pass
+
+    def set_overlay_alpha(self, key: str, alpha: float) -> None:
+        handle = self._handles.get(key)
+        if handle is not None and self._vr_overlay is not None and hasattr(self._vr_overlay, "setOverlayAlpha"):
+            try:
+                self._vr_overlay.setOverlayAlpha(handle, float(max(0.0, min(1.0, alpha))))
+            except Exception as exc:
+                self._log_once(f"alpha:{key}", "OpenVR setOverlayAlpha(%s) error: %s", key, exc)
 
     def set_overlay_rgba(self, key: str, rgba_bytes: bytes, width: int, height: int) -> None:
         handle = self._handles.get(key)
@@ -1414,6 +1517,9 @@ class VROverlayManager:
         backend: Optional[VROverlayBackend] = None,
         hud_capture_fn: Optional[Callable[[], Optional[Tuple[bytes, int, int]]]] = None,
         vr_runtime: str = "auto",
+        vr_profiles: Optional[Dict[str, Any]] = None,
+        vr_presets: Optional[Dict[str, Any]] = None,
+        on_persist: Optional[Callable[[Dict[str, Any]], None]] = None,
     ):
         self._lock = threading.Lock()
         if backend is not None:
@@ -1422,6 +1528,17 @@ class VROverlayManager:
             from ui.openxr_overlay_backend import CompositeVRBackend
             self._backend = CompositeVRBackend(preference=vr_runtime)
         self._hud_capture_fn = hud_capture_fn
+        self._on_persist = on_persist
+        self._vr_profiles: Dict[str, Dict[str, Dict[str, Any]]] = (
+            copy.deepcopy(vr_profiles) if isinstance(vr_profiles, dict) else {}
+        )
+        self._vr_presets: Dict[str, Dict[str, Dict[str, Dict[str, Any]]]] = (
+            copy.deepcopy(vr_presets) if isinstance(vr_presets, dict) else {}
+        )
+        self._active_headset_name: str = "Default HMD"
+        self._active_headset_key: str = "default_hmd"
+        self._active_game_id: str = "default"
+        self._active_preset: str = ""
 
         # Dot configuration & state (shares unified defaults with HUD so all 4 tiers sit together)
         self._dot_enabled = DEFAULT_VR_SETTINGS["vr_enabled"]
@@ -1454,6 +1571,8 @@ class VROverlayManager:
         self._hud_yaw = DEFAULT_VR_SETTINGS["vr_yaw"]
         self._hud_pitch = DEFAULT_VR_SETTINGS["vr_pitch"]
         self._hud_roll = DEFAULT_VR_SETTINGS["vr_roll"]
+        self._opacity = DEFAULT_VR_SETTINGS["vr_opacity"]
+        self._opacity_dirty = True
         self._wrist_auto_hide = DEFAULT_VR_SETTINGS["vr_wrist_auto_hide"]
         self._wrist_smoothing = DEFAULT_VR_SETTINGS["vr_wrist_smoothing"]
         self._hmd_smoothing = DEFAULT_VR_SETTINGS["vr_hmd_smoothing"]
@@ -1529,9 +1648,16 @@ class VROverlayManager:
                 "hud_yaw": self._hud_yaw,
                 "hud_pitch": self._hud_pitch,
                 "hud_roll": self._hud_roll,
+                "opacity": self._opacity,
+                "vr_opacity": self._opacity,
                 "wrist_auto_hide": self._wrist_auto_hide,
                 "wrist_smoothing": self._wrist_smoothing,
                 "hmd_smoothing": self._hmd_smoothing,
+                "headset_key": self._active_headset_key,
+                "headset_name": self._active_headset_name,
+                "game_id": self._active_game_id,
+                "active_preset": self._active_preset,
+                "presets": self._ensure_preset_slot_locked(self._active_headset_key, self._active_game_id),
             }
 
     def configure_dot(
@@ -1545,6 +1671,7 @@ class VROverlayManager:
         offset_y: Optional[float] = None,
         depth_m: Optional[float] = None,
         scale: Optional[float] = None,
+        opacity: Optional[float] = None,
         colors: Optional[Dict[str, str]] = None,
     ) -> None:
         should_start = False
@@ -1578,6 +1705,9 @@ class VROverlayManager:
             if scale is not None:
                 self._dot_scale = normalize_vr_dot_scale(scale)
                 self._dot_pose_dirty = True
+            if opacity is not None:
+                self._opacity = normalize_vr_opacity(opacity)
+                self._opacity_dirty = True
             if colors is not None:
                 self._dot_colors = sanitize_hud_colors(colors)
             self._dot_dirty = True
@@ -1598,6 +1728,7 @@ class VROverlayManager:
         yaw_deg: Optional[float] = None,
         pitch_deg: Optional[float] = None,
         roll_deg: Optional[float] = None,
+        opacity: Optional[float] = None,
         wrist_auto_hide: Optional[bool] = None,
         wrist_smoothing: Optional[float] = None,
         hmd_smoothing: Optional[float] = None,
@@ -1645,6 +1776,9 @@ class VROverlayManager:
                 self._hud_roll = normalize_vr_roll(roll_deg)
                 self._hud_pose_dirty = True
                 self._dot_pose_dirty = True
+            if opacity is not None:
+                self._opacity = normalize_vr_opacity(opacity)
+                self._opacity_dirty = True
             if wrist_auto_hide is not None:
                 self._wrist_auto_hide = bool(wrist_auto_hide)
             if wrist_smoothing is not None:
@@ -1741,6 +1875,8 @@ class VROverlayManager:
             self._hud_yaw = d["vr_yaw"]
             self._hud_pitch = d["vr_pitch"]
             self._hud_roll = d["vr_roll"]
+            self._opacity = d["vr_opacity"]
+            self._opacity_dirty = True
             self._wrist_auto_hide = d["vr_wrist_auto_hide"]
             self._wrist_smoothing = d["vr_wrist_smoothing"]
             self._hmd_smoothing = d["vr_hmd_smoothing"]
@@ -1749,8 +1885,461 @@ class VROverlayManager:
             self._smoothed_hmd_pose = None
             self._hud_pose_dirty = True
             self._hud_recenter_requested = True
+            self._active_preset = ""
+            self._save_current_to_profile_locked()
+            persist_payload = self._build_persist_payload_locked()
             connected = self._connected
+        self._emit_persist(persist_payload)
         return {"success": True, "connected": connected, "defaults": dict(DEFAULT_VR_SETTINGS)}
+
+    def _build_snapshot_locked(self) -> Dict[str, Any]:
+        return {
+            "vr_enabled": bool(self._hud_enabled),
+            "vr_anchor": self._hud_anchor,
+            "vr_x": float(self._hud_offset_x),
+            "vr_y": float(self._hud_offset_y),
+            "vr_depth": float(self._hud_depth),
+            "vr_scale": float(self._hud_scale),
+            "vr_opacity": float(self._opacity),
+            "vr_curvature": float(self._hud_curvature),
+            "vr_yaw": float(self._hud_yaw),
+            "vr_pitch": float(self._hud_pitch),
+            "vr_roll": float(self._hud_roll),
+            "vr_wrist_auto_hide": bool(self._wrist_auto_hide),
+            "vr_wrist_smoothing": float(self._wrist_smoothing),
+            "vr_hmd_smoothing": float(self._hmd_smoothing),
+        }
+
+    def get_transform_snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            return self._build_snapshot_locked()
+
+    def _apply_snapshot_locked(self, data: Dict[str, Any]) -> None:
+        if not isinstance(data, dict):
+            return
+        if "vr_enabled" in data:
+            self._hud_enabled = bool(data["vr_enabled"])
+            self._dot_enabled = bool(data["vr_enabled"])
+        anc = data.get("vr_anchor") or data.get("vr_hud_anchor")
+        if anc is not None:
+            norm_anc = normalize_vr_hud_anchor(anc)
+            self._hud_anchor = norm_anc
+            self._dot_anchor = norm_anc
+        if "vr_x" in data or "vr_hud_offset_x" in data:
+            x = normalize_vr_hud_offset_x(data.get("vr_x", data.get("vr_hud_offset_x")))
+            self._hud_offset_x = x
+            self._dot_x = normalize_vr_dot_x(x)
+        if "vr_y" in data or "vr_hud_offset_y" in data:
+            y = normalize_vr_hud_offset_y(data.get("vr_y", data.get("vr_hud_offset_y")))
+            self._hud_offset_y = y
+            self._dot_y = normalize_vr_dot_y(y)
+        if "vr_depth" in data or "vr_hud_depth" in data:
+            d = normalize_vr_hud_depth(data.get("vr_depth", data.get("vr_hud_depth")))
+            self._hud_depth = d
+            self._dot_depth = normalize_vr_dot_depth(d)
+        if "vr_scale" in data or "vr_hud_scale" in data:
+            s = normalize_vr_hud_scale(data.get("vr_scale", data.get("vr_hud_scale")))
+            self._hud_scale = s
+            self._dot_scale = normalize_vr_dot_scale(s)
+        if "vr_opacity" in data:
+            self._opacity = normalize_vr_opacity(data["vr_opacity"])
+            self._opacity_dirty = True
+        if "vr_curvature" in data or "vr_hud_curvature" in data:
+            self._hud_curvature = normalize_vr_hud_curvature(data.get("vr_curvature", data.get("vr_hud_curvature")))
+        if "vr_yaw" in data or "vr_hud_yaw" in data:
+            self._hud_yaw = normalize_vr_yaw(data.get("vr_yaw", data.get("vr_hud_yaw")))
+        if "vr_pitch" in data or "vr_hud_pitch" in data:
+            self._hud_pitch = normalize_vr_pitch(data.get("vr_pitch", data.get("vr_hud_pitch")))
+        if "vr_roll" in data or "vr_hud_roll" in data:
+            self._hud_roll = normalize_vr_roll(data.get("vr_roll", data.get("vr_hud_roll")))
+        if "vr_wrist_auto_hide" in data:
+            self._wrist_auto_hide = bool(data["vr_wrist_auto_hide"])
+        if "vr_wrist_smoothing" in data:
+            self._wrist_smoothing = normalize_vr_wrist_smoothing(data["vr_wrist_smoothing"])
+        if "vr_hmd_smoothing" in data:
+            self._hmd_smoothing = normalize_vr_hmd_smoothing(data["vr_hmd_smoothing"])
+        if data.get("hud_mode") in ("mini", "normal", "max"):
+            self._hud_mode = str(data["hud_mode"])
+        self._hud_pose_dirty = True
+        self._dot_pose_dirty = True
+        self._dot_dirty = True
+
+    def _save_current_to_profile_locked(self) -> None:
+        hk = self._active_headset_key or "default_hmd"
+        gid = self._active_game_id or "default"
+        self._vr_profiles.setdefault(hk, {})[gid] = self._build_snapshot_locked()
+
+    def _build_persist_payload_locked(self) -> Dict[str, Any]:
+        snap = self._build_snapshot_locked()
+        return {
+            "vr_profiles": copy.deepcopy(self._vr_profiles),
+            "vr_presets": copy.deepcopy(self._vr_presets),
+            "headset_key": self._active_headset_key,
+            "headset_name": self._active_headset_name,
+            "game_id": self._active_game_id,
+            "snapshot": snap,
+            "hud_mode": self._hud_mode,
+        }
+
+    def _emit_persist(self, payload: Dict[str, Any]) -> None:
+        cb = self._on_persist
+        if callable(cb):
+            try:
+                cb(payload)
+            except Exception as exc:
+                logger.debug("VR persist callback failed: %s", exc)
+
+    def _resolve_profile_locked(self, headset_key: str, game_id: str) -> Optional[Dict[str, Any]]:
+        hk_map = self._vr_profiles.get(headset_key)
+        if isinstance(hk_map, dict):
+            if isinstance(hk_map.get(game_id), dict):
+                return hk_map[game_id]
+            if isinstance(hk_map.get("default"), dict):
+                return hk_map["default"]
+        def_map = self._vr_profiles.get("default_hmd")
+        if isinstance(def_map, dict):
+            if isinstance(def_map.get(game_id), dict):
+                return def_map[game_id]
+            if isinstance(def_map.get("default"), dict):
+                return def_map["default"]
+        return None
+
+    def set_active_context(
+        self,
+        headset_name: Optional[str] = None,
+        game_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Switches active (headset, game_id) context and loads saved VR offsets if present."""
+        with self._lock:
+            if headset_name is not None:
+                raw_h = str(headset_name).strip()
+                self._active_headset_name = raw_h or "Default HMD"
+                self._active_headset_key = normalize_headset_key(raw_h)
+            if game_id is not None:
+                self._active_game_id = normalize_game_slot(game_id)
+            prof = self._resolve_profile_locked(self._active_headset_key, self._active_game_id)
+            if prof is not None:
+                self._apply_snapshot_locked(prof)
+            else:
+                self._apply_snapshot_locked(DEFAULT_VR_SETTINGS)
+            snap = self._build_snapshot_locked()
+            hk = self._active_headset_key
+            hn = self._active_headset_name
+            gid = self._active_game_id
+        return {
+            "success": True,
+            "headset_key": hk,
+            "headset_name": hn,
+            "game_id": gid,
+            "loaded_saved": prof is not None,
+            "settings": snap,
+        }
+
+    def save_current_to_profile(self) -> Dict[str, Any]:
+        """Saves current VR HUD offsets/opacity into the active (headset, game_id) slot."""
+        with self._lock:
+            self._save_current_to_profile_locked()
+            payload = self._build_persist_payload_locked()
+            hk = self._active_headset_key
+            gid = self._active_game_id
+            snap = dict(payload["snapshot"])
+        self._emit_persist(payload)
+        return {"success": True, "headset_key": hk, "game_id": gid, "settings": snap}
+
+    def nudge_vr_hud(
+        self,
+        dx: float = 0.0,
+        dy: float = 0.0,
+        dz: float = 0.0,
+        d_scale: float = 0.0,
+        d_yaw: float = 0.0,
+        d_pitch: float = 0.0,
+        d_roll: float = 0.0,
+        d_opacity: float = 0.0,
+        d_curvature: float = 0.0,
+    ) -> Dict[str, Any]:
+        """Applies relative deltas to the live VR HUD + Dot, clamps via normalizers, and persists."""
+        with self._lock:
+            self._hud_offset_x = normalize_vr_hud_offset_x(self._hud_offset_x + float(dx or 0.0))
+            self._hud_offset_y = normalize_vr_hud_offset_y(self._hud_offset_y + float(dy or 0.0))
+            self._hud_depth = normalize_vr_hud_depth(self._hud_depth + float(dz or 0.0))
+            self._hud_scale = normalize_vr_hud_scale(self._hud_scale + float(d_scale or 0.0))
+            self._hud_yaw = normalize_vr_yaw(self._hud_yaw + float(d_yaw or 0.0))
+            self._hud_pitch = normalize_vr_pitch(self._hud_pitch + float(d_pitch or 0.0))
+            self._hud_roll = normalize_vr_roll(self._hud_roll + float(d_roll or 0.0))
+            self._hud_curvature = normalize_vr_hud_curvature(self._hud_curvature + float(d_curvature or 0.0))
+            self._opacity = normalize_vr_opacity(self._opacity + float(d_opacity or 0.0))
+
+            # Keep Status Dot synchronized with unified VR offsets
+            self._dot_x = normalize_vr_dot_x(self._hud_offset_x)
+            self._dot_y = normalize_vr_dot_y(self._hud_offset_y)
+            self._dot_depth = normalize_vr_dot_depth(self._hud_depth)
+            self._dot_scale = normalize_vr_dot_scale(self._hud_scale)
+
+            self._hud_pose_dirty = True
+            self._dot_pose_dirty = True
+            self._opacity_dirty = True
+            self._active_preset = ""
+            self._save_current_to_profile_locked()
+            payload = self._build_persist_payload_locked()
+            hk = self._active_headset_key
+            gid = self._active_game_id
+            snap = dict(payload["snapshot"])
+        self._emit_persist(payload)
+        return {"success": True, "headset_key": hk, "game_id": gid, "settings": snap}
+
+    def _ensure_preset_slot_locked(
+        self,
+        headset_key: Optional[str] = None,
+        game_id: Optional[str] = None,
+        seed_presets: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        hk = normalize_headset_key(headset_key) if headset_key else (self._active_headset_key or "default_hmd")
+        gid = normalize_game_slot(game_id) if game_id else (self._active_game_id or "default")
+        hk_map = self._vr_presets.setdefault(hk, {})
+        if gid not in hk_map or not isinstance(hk_map.get(gid), dict):
+            if seed_presets is None:
+                hk_map[gid] = copy.deepcopy(DEFAULT_VR_PRESETS)
+            elif len(seed_presets) > 0:
+                hk_map[gid] = copy.deepcopy(seed_presets)
+            else:
+                hk_map[gid] = {
+                    "Default": {
+                        "name": "Default",
+                        "hud_mode": "normal",
+                        "vr_anchor": DEFAULT_VR_SETTINGS["vr_anchor"],
+                        "vr_x": DEFAULT_VR_SETTINGS["vr_x"],
+                        "vr_y": DEFAULT_VR_SETTINGS["vr_y"],
+                        "vr_depth": DEFAULT_VR_SETTINGS["vr_depth"],
+                        "vr_scale": DEFAULT_VR_SETTINGS["vr_scale"],
+                        "vr_opacity": DEFAULT_VR_SETTINGS["vr_opacity"],
+                        "vr_curvature": DEFAULT_VR_SETTINGS["vr_curvature"],
+                        "vr_yaw": DEFAULT_VR_SETTINGS["vr_yaw"],
+                        "vr_pitch": DEFAULT_VR_SETTINGS["vr_pitch"],
+                        "vr_roll": DEFAULT_VR_SETTINGS["vr_roll"],
+                        "builtin": True,
+                    }
+                }
+        return copy.deepcopy(hk_map[gid])
+
+    def list_presets(
+        self,
+        headset_key: Optional[str] = None,
+        game_id: Optional[str] = None,
+        seed_presets: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        with self._lock:
+            return self._ensure_preset_slot_locked(headset_key, game_id, seed_presets=seed_presets)
+
+    def save_preset(
+        self,
+        name: str,
+        settings: Optional[Dict[str, Any]] = None,
+        headset_key: Optional[str] = None,
+        game_id: Optional[str] = None,
+        seed_presets: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            return {"success": False, "error": "Preset name is required."}
+        with self._lock:
+            hk = normalize_headset_key(headset_key) if headset_key else (self._active_headset_key or "default_hmd")
+            gid = normalize_game_slot(game_id) if game_id else (self._active_game_id or "default")
+            self._ensure_preset_slot_locked(hk, gid, seed_presets=seed_presets)
+            slot = self._vr_presets[hk][gid]
+            # Replace case-insensitive match if updating an existing preset
+            existing_key = next((k for k in slot if k.lower() == clean_name.lower()), clean_name)
+            snap = dict(settings) if isinstance(settings, dict) else self._get_profile_snapshot_locked(hk, gid)
+            preset_entry = {
+                "name": existing_key,
+                "hud_mode": str(snap.get("hud_mode") or self._hud_mode or "normal"),
+                "vr_anchor": normalize_vr_hud_anchor(snap.get("vr_anchor", self._hud_anchor)),
+                "vr_x": normalize_vr_hud_offset_x(snap.get("vr_x", self._hud_offset_x)),
+                "vr_y": normalize_vr_hud_offset_y(snap.get("vr_y", self._hud_offset_y)),
+                "vr_depth": normalize_vr_hud_depth(snap.get("vr_depth", self._hud_depth)),
+                "vr_scale": normalize_vr_hud_scale(snap.get("vr_scale", self._hud_scale)),
+                "vr_opacity": normalize_vr_opacity(snap.get("vr_opacity", self._opacity)),
+                "vr_curvature": normalize_vr_hud_curvature(snap.get("vr_curvature", self._hud_curvature)),
+                "vr_yaw": normalize_vr_yaw(snap.get("vr_yaw", self._hud_yaw)),
+                "vr_pitch": normalize_vr_pitch(snap.get("vr_pitch", self._hud_pitch)),
+                "vr_roll": normalize_vr_roll(snap.get("vr_roll", self._hud_roll)),
+                "builtin": bool(slot.get(existing_key, {}).get("builtin", False)),
+            }
+            slot[existing_key] = preset_entry
+            self._active_preset = existing_key
+            payload = self._build_persist_payload_locked()
+            presets_copy = copy.deepcopy(slot)
+        self._emit_persist(payload)
+        return {
+            "success": True,
+            "preset_name": existing_key,
+            "preset": preset_entry,
+            "presets": presets_copy,
+        }
+
+    def apply_preset(
+        self,
+        name: str,
+        headset_key: Optional[str] = None,
+        game_id: Optional[str] = None,
+        seed_presets: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        target = str(name or "").strip().lower()
+        if not target:
+            return {"success": False, "error": "Preset name is required."}
+        with self._lock:
+            hk = normalize_headset_key(headset_key) if headset_key else (self._active_headset_key or "default_hmd")
+            gid = normalize_game_slot(game_id) if game_id else (self._active_game_id or "default")
+            self._ensure_preset_slot_locked(hk, gid, seed_presets=seed_presets)
+            slot = self._vr_presets[hk][gid]
+            matched_key = next((k for k in slot if k.lower() == target), None)
+            if matched_key is None:
+                # Also allow partial match like "combat preset" or "combat mode"
+                trimmed = re.sub(r"\s+(?:preset|mode)$", "", target).strip()
+                matched_key = next((k for k in slot if k.lower() == trimmed), None)
+            if matched_key is None:
+                return {"success": False, "error": f"VR HUD preset '{name}' not found."}
+            preset_data = copy.deepcopy(slot[matched_key])
+            self._vr_profiles.setdefault(hk, {})[gid] = {
+                **self._build_snapshot_locked(),
+                "vr_anchor": normalize_vr_hud_anchor(preset_data.get("vr_anchor", self._hud_anchor)),
+                "vr_x": normalize_vr_hud_offset_x(preset_data.get("vr_x", self._hud_offset_x)),
+                "vr_y": normalize_vr_hud_offset_y(preset_data.get("vr_y", self._hud_offset_y)),
+                "vr_depth": normalize_vr_hud_depth(preset_data.get("vr_depth", self._hud_depth)),
+                "vr_scale": normalize_vr_hud_scale(preset_data.get("vr_scale", self._hud_scale)),
+                "vr_opacity": normalize_vr_opacity(preset_data.get("vr_opacity", self._opacity)),
+                "vr_curvature": normalize_vr_hud_curvature(preset_data.get("vr_curvature", self._hud_curvature)),
+                "vr_yaw": normalize_vr_yaw(preset_data.get("vr_yaw", self._hud_yaw)),
+                "vr_pitch": normalize_vr_pitch(preset_data.get("vr_pitch", self._hud_pitch)),
+                "vr_roll": normalize_vr_roll(preset_data.get("vr_roll", self._hud_roll)),
+            }
+            if hk == self._active_headset_key and gid == self._active_game_id:
+                self._apply_snapshot_locked(preset_data)
+                self._active_preset = matched_key
+            payload = self._build_persist_payload_locked()
+            snap = copy.deepcopy(self._vr_profiles[hk][gid])
+        self._emit_persist(payload)
+        return {
+            "success": True,
+            "preset_name": matched_key,
+            "hud_mode": preset_data.get("hud_mode", self._hud_mode),
+            "settings": snap,
+        }
+
+    def delete_preset(
+        self,
+        name: str,
+        headset_key: Optional[str] = None,
+        game_id: Optional[str] = None,
+        seed_presets: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        target = str(name or "").strip().lower()
+        if not target:
+            return {"success": False, "error": "Preset name is required."}
+        with self._lock:
+            hk = normalize_headset_key(headset_key) if headset_key else (self._active_headset_key or "default_hmd")
+            gid = normalize_game_slot(game_id) if game_id else (self._active_game_id or "default")
+            self._ensure_preset_slot_locked(hk, gid, seed_presets=seed_presets)
+            slot = self._vr_presets[hk][gid]
+            matched_key = next((k for k in slot if k.lower() == target), None)
+            if matched_key is None:
+                return {"success": False, "error": f"VR HUD preset '{name}' not found."}
+            slot.pop(matched_key, None)
+            if self._active_preset == matched_key:
+                self._active_preset = ""
+            payload = self._build_persist_payload_locked()
+            presets_copy = copy.deepcopy(slot)
+        self._emit_persist(payload)
+        return {"success": True, "deleted": matched_key, "presets": presets_copy}
+
+    def _get_profile_snapshot_locked(self, hk: str, gid: str) -> Dict[str, Any]:
+        """Must be called with `self._lock` held."""
+        hk_map = self._vr_profiles.get(hk) or {}
+        if isinstance(hk_map.get(gid), dict):
+            return copy.deepcopy(hk_map[gid])
+        if isinstance(hk_map.get("default"), dict):
+            return copy.deepcopy(hk_map["default"])
+        return self._build_snapshot_locked()
+
+    def get_profile_snapshot(
+        self,
+        headset_key: Optional[str] = None,
+        game_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Returns the saved VR snapshot for `(headset_key, game_id)`, falling back to global default."""
+        with self._lock:
+            hk = normalize_headset_key(headset_key) if headset_key else (self._active_headset_key or "default_hmd")
+            gid = normalize_game_slot(game_id) if game_id else (self._active_game_id or "default")
+            return self._get_profile_snapshot_locked(hk, gid)
+
+    def save_profile_for_context(
+        self,
+        game_id: str,
+        settings: Dict[str, Any],
+        headset_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Normalizes and saves `settings` into `vr_profiles[hk][game_id]`, updating live if active."""
+        with self._lock:
+            hk = normalize_headset_key(headset_key) if headset_key else (self._active_headset_key or "default_hmd")
+            gid = normalize_game_slot(game_id)
+            base = self._resolve_profile_locked(hk, gid) or self._build_snapshot_locked()
+            merged = dict(base)
+            if isinstance(settings, dict):
+                if "vr_enabled" in settings:
+                    merged["vr_enabled"] = bool(settings["vr_enabled"])
+                anc = settings.get("vr_anchor", settings.get("vr_hud_anchor"))
+                if anc is not None:
+                    merged["vr_anchor"] = normalize_vr_hud_anchor(anc)
+                if "vr_x" in settings or "vr_hud_offset_x" in settings:
+                    merged["vr_x"] = normalize_vr_hud_offset_x(settings.get("vr_x", settings.get("vr_hud_offset_x")))
+                if "vr_y" in settings or "vr_hud_offset_y" in settings:
+                    merged["vr_y"] = normalize_vr_hud_offset_y(settings.get("vr_y", settings.get("vr_hud_offset_y")))
+                if "vr_depth" in settings or "vr_hud_depth" in settings:
+                    merged["vr_depth"] = normalize_vr_hud_depth(settings.get("vr_depth", settings.get("vr_hud_depth")))
+                if "vr_scale" in settings or "vr_hud_scale" in settings:
+                    merged["vr_scale"] = normalize_vr_hud_scale(settings.get("vr_scale", settings.get("vr_hud_scale")))
+                if "vr_opacity" in settings:
+                    merged["vr_opacity"] = normalize_vr_opacity(settings["vr_opacity"])
+                if "vr_curvature" in settings or "vr_hud_curvature" in settings:
+                    merged["vr_curvature"] = normalize_vr_hud_curvature(settings.get("vr_curvature", settings.get("vr_hud_curvature")))
+                if "vr_yaw" in settings or "vr_hud_yaw" in settings:
+                    merged["vr_yaw"] = normalize_vr_yaw(settings.get("vr_yaw", settings.get("vr_hud_yaw")))
+                if "vr_pitch" in settings or "vr_hud_pitch" in settings:
+                    merged["vr_pitch"] = normalize_vr_pitch(settings.get("vr_pitch", settings.get("vr_hud_pitch")))
+                if "vr_roll" in settings or "vr_hud_roll" in settings:
+                    merged["vr_roll"] = normalize_vr_roll(settings.get("vr_roll", settings.get("vr_hud_roll")))
+                if "vr_wrist_auto_hide" in settings:
+                    merged["vr_wrist_auto_hide"] = bool(settings["vr_wrist_auto_hide"])
+                if "vr_wrist_smoothing" in settings:
+                    merged["vr_wrist_smoothing"] = normalize_vr_wrist_smoothing(settings["vr_wrist_smoothing"])
+                if "vr_hmd_smoothing" in settings:
+                    merged["vr_hmd_smoothing"] = normalize_vr_hmd_smoothing(settings["vr_hmd_smoothing"])
+            self._vr_profiles.setdefault(hk, {})[gid] = merged
+            if hk == self._active_headset_key and gid == self._active_game_id:
+                self._apply_snapshot_locked(merged)
+            payload = self._build_persist_payload_locked()
+        self._emit_persist(payload)
+        return {"success": True, "headset_key": hk, "game_id": gid, "settings": copy.deepcopy(merged)}
+
+    def reset_profile_for_context(
+        self,
+        game_id: str,
+        headset_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Removes custom VR override for `game_id` so it inherits global defaults."""
+        with self._lock:
+            hk = normalize_headset_key(headset_key) if headset_key else (self._active_headset_key or "default_hmd")
+            gid = normalize_game_slot(game_id)
+            hk_map = self._vr_profiles.get(hk)
+            if isinstance(hk_map, dict) and gid != "default":
+                hk_map.pop(gid, None)
+            fallback = copy.deepcopy((hk_map or {}).get("default") or DEFAULT_VR_SETTINGS)
+            if hk == self._active_headset_key and gid == self._active_game_id:
+                self._apply_snapshot_locked(fallback)
+                self._active_preset = ""
+            payload = self._build_persist_payload_locked()
+        self._emit_persist(payload)
+        return {"success": True, "headset_key": hk, "game_id": gid, "settings": fallback}
 
     def destroy(self) -> None:
         with self._lock:
@@ -1823,6 +2412,8 @@ class VROverlayManager:
             hud_yaw = self._hud_yaw
             hud_pitch = self._hud_pitch
             hud_roll = self._hud_roll
+            opacity = self._opacity
+            opacity_dirty = self._opacity_dirty
             wrist_auto_hide = self._wrist_auto_hide
             wrist_smoothing = self._wrist_smoothing
             hmd_smoothing = self._hmd_smoothing
@@ -1836,6 +2427,7 @@ class VROverlayManager:
             self._dot_recenter_requested = False
             self._hud_pose_dirty = False
             self._hud_recenter_requested = False
+            self._opacity_dirty = False
 
         if not want_dot and not want_hud:
             if self._connected:
@@ -1856,11 +2448,36 @@ class VROverlayManager:
                 return 2.5
             if not self._backend.connect():
                 return 3.0
+            hmd_model = self._backend.get_hmd_model_name() if hasattr(self._backend, "get_hmd_model_name") else "default_hmd"
+            new_hk = normalize_headset_key(hmd_model)
             with self._lock:
                 self._connected = True
+                if new_hk and new_hk != self._active_headset_key:
+                    self._active_headset_name = str(hmd_model or "Default HMD")
+                    self._active_headset_key = new_hk
+                    prof = self._resolve_profile_locked(new_hk, self._active_game_id)
+                    if prof is not None:
+                        self._apply_snapshot_locked(prof)
+                        hud_mode = self._hud_mode
+                        hud_anchor = self._hud_anchor
+                        hud_depth = self._hud_depth
+                        hud_scale = self._hud_scale
+                        hud_ox = self._hud_offset_x
+                        hud_oy = self._hud_offset_y
+                        hud_curv = self._hud_curvature
+                        hud_yaw = self._hud_yaw
+                        hud_pitch = self._hud_pitch
+                        hud_roll = self._hud_roll
+                        opacity = self._opacity
+                        dot_anchor = self._dot_anchor
+                        dot_x = self._dot_x
+                        dot_y = self._dot_y
+                        dot_depth = self._dot_depth
+                        dot_scale = self._dot_scale
             dot_dirty = True
             dot_pose_dirty = True
             hud_pose_dirty = True
+            opacity_dirty = True
 
         if not self._backend.poll_events():
             self._backend.disconnect()
@@ -1964,6 +2581,10 @@ class VROverlayManager:
                     if self._dot_refresh_ticks > 0:
                         self._dot_refresh_ticks -= 1
                         dot_dirty = True
+
+                    if need_initial_show or opacity_dirty or self._dot_refresh_ticks > 0:
+                        if hasattr(self._backend, "set_overlay_alpha"):
+                            self._backend.set_overlay_alpha(self.DOT_KEY, opacity)
 
                     if not is_standby and (now_t - self._last_dot_frame_t >= 0.085):
                         self._dot_pulse_phase = (self._dot_pulse_phase + 0.24) % (2.0 * math.pi)
@@ -2073,6 +2694,10 @@ class VROverlayManager:
                     else:
                         force_hud_frame = False
 
+                    if need_initial_hud_show or opacity_dirty or force_hud_frame:
+                        if hasattr(self._backend, "set_overlay_alpha"):
+                            self._backend.set_overlay_alpha(self.HUD_KEY, opacity)
+
                     if capture_fn is not None and (need_initial_hud_show or force_hud_frame or (now_t - self._last_hud_frame_t >= 0.08)):
                         frame = capture_fn()
                         if frame is not None:
@@ -2126,3 +2751,245 @@ class VROverlayManager:
                 self._connected = False
             self._dot_shown_in_vr = False
             self._hud_shown_in_vr = False
+
+
+_VR_HUD_SMALL_WORDS = ("slightly", "a little bit", "a little", "a bit", "a touch", "tiny bit", "just a bit")
+_VR_HUD_LARGE_WORDS = ("a lot", "way", "far", "much", "significantly")
+
+
+def parse_vr_hud_voice_command(text: str, agent_name: str = "Aether") -> Optional[Dict[str, Any]]:
+    """
+    Zero-latency pure-Python parser for relative VR HUD voice commands, safety-net
+    reset/recenter, and named VR preset switching. Returns None if `text` is not a VR HUD command.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+
+    low = raw.lower().strip()
+    # Strip trailing punctuation
+    low = re.sub(r"[.!?,;:]+$", "", low).strip()
+    # Strip leading wake phrase / agent name / polite prefix
+    ag = re.escape(str(agent_name or "Aether").strip().lower() or "aether")
+    low = re.sub(rf"^(?:hey\s+|ok\s+|okay\s+|hi\s+)?{ag}[\s,:-]+", "", low).strip()
+    low = re.sub(r"^(?:please|can you|could you|would you)\s+", "", low).strip()
+    if not low:
+        return None
+
+    # 1. Safety Net: "reset [the] [vr] hud / overlay"
+    if re.fullmatch(r"(?:please\s+)?reset\s+(?:the\s+)?(?:vr\s+)?(?:hud|overlay)(?:\s+position|\s+settings)?", low):
+        return {
+            "action": "reset",
+            "spoken_ack": "VR HUD reset to defaults.",
+            "ui_message": "VR HUD reset to default position.",
+        }
+
+    # 2. Recenter: "recenter [the] [vr] hud / overlay"
+    if re.fullmatch(r"(?:please\s+)?(?:re-?center|center)\s+(?:the\s+)?(?:vr\s+)?(?:hud|overlay)", low):
+        return {
+            "action": "recenter",
+            "spoken_ack": "VR HUD recentered.",
+            "ui_message": "VR HUD recentered to your gaze.",
+        }
+
+    # 3. Preset switching
+    # Explicit HUD/VR preset commands: "switch VR HUD to Combat preset", "load HUD preset Docked", "Docked mode"
+    m_preset = re.match(
+        r"^(?:switch|change|set|load|activate|use)\s+(?:the\s+)?(?:vr\s+)?(?:hud|overlay)\s+(?:to\s+|preset\s+(?:to\s+)?)?([a-z0-9 _-]{2,32}?)(?:\s+(?:preset|mode))?$",
+        low,
+    )
+    if not m_preset:
+        m_preset = re.match(
+            r"^(?:switch|change|set|load|activate|use)\s+(?:to\s+)?(?:the\s+)?([a-z0-9 _-]{2,32}?)\s+(?:vr\s+)?(?:hud\s+)?preset$",
+            low,
+        )
+    if not m_preset:
+        # Built-in quick mode phrases: "Combat preset", "Docked mode", "Exploration preset", "On Foot mode"
+        m_preset = re.match(
+            r"^(combat|exploration|docked|on\s+foot)\s+(?:vr\s+)?(?:hud\s+)?(?:preset|mode)$",
+            low,
+        )
+    if m_preset:
+        preset_name = m_preset.group(1).strip()
+        if preset_name:
+            return {
+                "action": "preset",
+                "preset_name": preset_name,
+                "spoken_ack": f"Switched VR HUD to {preset_name.title()} preset.",
+                "ui_message": f"VR HUD preset: {preset_name.title()}",
+            }
+
+    # Explicit scale percentage command: "scale down 10%" / "scale up 15 percent" / "scale the HUD down 10%"
+    m_scale_pct_early = re.fullmatch(
+        r"scale\s+(?:(?:the\s+)?(?:vr\s+)?(?:hud|overlay)\s+)?(up|down)\s+(?:by\s+)?(\d+(?:\.\d+)?)\s*(?:%|percent)",
+        low,
+    )
+    if m_scale_pct_early:
+        direction = 1.0 if m_scale_pct_early.group(1) == "up" else -1.0
+        pct = float(m_scale_pct_early.group(2)) / 100.0
+        delta = round(direction * pct, 4)
+        return {
+            "action": "nudge",
+            "deltas": {"d_scale": delta},
+            "spoken_ack": f"HUD scaled {'up' if direction > 0 else 'down'}.",
+            "ui_message": f"VR HUD scale {delta:+.2f}x",
+        }
+
+    # All relative spatial/opacity/rotation commands must explicitly reference HUD / overlay
+    if not re.search(r"\b(?:hud|overlay)\b", low):
+        return None
+
+    # Determine magnitude bucket
+    pos_step = 0.10
+    scale_step = 0.10
+    angle_step = 8.0
+    opacity_step = 0.15
+    mag_label = ""
+    for w in _VR_HUD_SMALL_WORDS:
+        if re.search(rf"\b{re.escape(w)}\b", low):
+            pos_step, scale_step, angle_step, opacity_step = 0.04, 0.05, 3.0, 0.08
+            mag_label = "slightly "
+            break
+    else:
+        for w in _VR_HUD_LARGE_WORDS:
+            if re.search(rf"\b{re.escape(w)}\b", low):
+                pos_step, scale_step, angle_step, opacity_step = 0.22, 0.20, 15.0, 0.25
+                mag_label = "farther "
+                break
+
+    # 4. Opacity: "make the HUD [slightly] more transparent / dimmer / brighter / more opaque"
+    if re.search(r"\b(?:more\s+transparent|less\s+opaque|dimmer|dim|fainter|transparent)\b", low):
+        return {
+            "action": "nudge",
+            "deltas": {"d_opacity": round(-opacity_step, 3)},
+            "spoken_ack": "HUD dimmed.",
+            "ui_message": f"VR HUD opacity {int(round(-opacity_step * 100)):+d}%",
+        }
+    if re.search(r"\b(?:brighter|more\s+opaque|less\s+transparent|clearer|opaque)\b", low):
+        return {
+            "action": "nudge",
+            "deltas": {"d_opacity": round(opacity_step, 3)},
+            "spoken_ack": "HUD brightened.",
+            "ui_message": f"VR HUD opacity {int(round(opacity_step * 100)):+d}%",
+        }
+
+    # 5. Scale: "scale [the HUD] up/down [N%]" or "make the HUD [slightly] bigger/smaller"
+    m_scale_pct = re.search(r"\bscale\s+(?:(?:the\s+)?(?:vr\s+)?(?:hud|overlay)\s+)?(up|down)\s+(?:by\s+)?(\d+(?:\.\d+)?)\s*(?:%|percent)\b", low)
+    if m_scale_pct:
+        direction = 1.0 if m_scale_pct.group(1) == "up" else -1.0
+        pct = float(m_scale_pct.group(2)) / 100.0
+        delta = round(direction * pct, 4)
+        return {
+            "action": "nudge",
+            "deltas": {"d_scale": delta},
+            "spoken_ack": f"HUD scaled {'up' if direction > 0 else 'down'}.",
+            "ui_message": f"VR HUD scale {delta:+.2f}x",
+        }
+    if re.search(r"\b(?:bigger|larger|scale\s+(?:(?:the\s+)?(?:vr\s+)?(?:hud|overlay)\s+)?up|enlarge|increase\s+size)\b", low):
+        return {
+            "action": "nudge",
+            "deltas": {"d_scale": scale_step},
+            "spoken_ack": "HUD scaled up.",
+            "ui_message": f"VR HUD scale +{scale_step:.2f}x",
+        }
+    if re.search(r"\b(?:smaller|scale\s+(?:(?:the\s+)?(?:vr\s+)?(?:hud|overlay)\s+)?down|shrink|decrease\s+size)\b", low):
+        return {
+            "action": "nudge",
+            "deltas": {"d_scale": -scale_step},
+            "spoken_ack": "HUD scaled down.",
+            "ui_message": f"VR HUD scale -{scale_step:.2f}x",
+        }
+
+    # 6. Rotation: "tilt/angle/turn [the] [vr] hud [mag] (up|down|left|right)" or "roll/bank hud (left|right)"
+    if re.search(r"\b(?:roll|bank)\b", low):
+        if re.search(r"\bleft\b", low):
+            return {
+                "action": "nudge",
+                "deltas": {"d_roll": angle_step},
+                "spoken_ack": "HUD rolled left.",
+                "ui_message": f"VR HUD roll +{angle_step:.0f}°",
+            }
+        if re.search(r"\bright\b", low):
+            return {
+                "action": "nudge",
+                "deltas": {"d_roll": -angle_step},
+                "spoken_ack": "HUD rolled right.",
+                "ui_message": f"VR HUD roll -{angle_step:.0f}°",
+            }
+    if re.search(r"\b(?:tilt|angle|turn|rotate|pitch|yaw)\b", low):
+        if re.search(r"\bup\b", low):
+            return {
+                "action": "nudge",
+                "deltas": {"d_pitch": angle_step},
+                "spoken_ack": "HUD tilted up.",
+                "ui_message": f"VR HUD pitch +{angle_step:.0f}°",
+            }
+        if re.search(r"\bdown\b", low):
+            return {
+                "action": "nudge",
+                "deltas": {"d_pitch": -angle_step},
+                "spoken_ack": "HUD tilted down.",
+                "ui_message": f"VR HUD pitch -{angle_step:.0f}°",
+            }
+        if re.search(r"\bleft\b", low):
+            return {
+                "action": "nudge",
+                "deltas": {"d_yaw": angle_step},
+                "spoken_ack": "HUD angled left.",
+                "ui_message": f"VR HUD yaw +{angle_step:.0f}°",
+            }
+        if re.search(r"\bright\b", low):
+            return {
+                "action": "nudge",
+                "deltas": {"d_yaw": -angle_step},
+                "spoken_ack": "HUD angled right.",
+                "ui_message": f"VR HUD yaw -{angle_step:.0f}°",
+            }
+
+    # 7. Depth: "push/move/bring/pull [the] [vr] hud [mag] (back|further|farther|away|closer|forward|nearer)"
+    if re.search(r"\b(?:back|further|farther|away)\b", low):
+        return {
+            "action": "nudge",
+            "deltas": {"dz": pos_step},
+            "spoken_ack": f"Moved HUD {mag_label}back.",
+            "ui_message": f"VR HUD depth +{pos_step:.2f} m",
+        }
+    if re.search(r"\b(?:closer|forward|nearer)\b", low):
+        return {
+            "action": "nudge",
+            "deltas": {"dz": -pos_step},
+            "spoken_ack": f"Brought HUD {mag_label}closer.",
+            "ui_message": f"VR HUD depth -{pos_step:.2f} m",
+        }
+
+    # 8. Lateral & vertical translation: "move/nudge/shift [the] [vr] hud [mag] (left|right|up|down)" or "raise/lower [the] hud"
+    if re.search(r"\bleft\b", low):
+        return {
+            "action": "nudge",
+            "deltas": {"dx": -pos_step},
+            "spoken_ack": f"Moved HUD {mag_label}left.",
+            "ui_message": f"VR HUD X -{pos_step:.2f} m",
+        }
+    if re.search(r"\bright\b", low):
+        return {
+            "action": "nudge",
+            "deltas": {"dx": pos_step},
+            "spoken_ack": f"Moved HUD {mag_label}right.",
+            "ui_message": f"VR HUD X +{pos_step:.2f} m",
+        }
+    if re.search(r"\b(?:up|higher)\b", low) or re.search(r"\braise\b", low):
+        return {
+            "action": "nudge",
+            "deltas": {"dy": pos_step},
+            "spoken_ack": f"Moved HUD {mag_label}up.",
+            "ui_message": f"VR HUD Y +{pos_step:.2f} m",
+        }
+    if re.search(r"\b(?:down|lower)\b", low):
+        return {
+            "action": "nudge",
+            "deltas": {"dy": -pos_step},
+            "spoken_ack": f"Moved HUD {mag_label}down.",
+            "ui_message": f"VR HUD Y -{pos_step:.2f} m",
+        }
+
+    return None

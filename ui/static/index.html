@@ -216,6 +216,9 @@
                 <button type="button" class="game-subtab-btn" data-game-subtab="lexicon" role="tab" aria-selected="false">
                   🗣️ STT Lexicon
                 </button>
+                <button type="button" class="game-subtab-btn" data-game-subtab="vr" role="tab" aria-selected="false">
+                  🥽 VR HUD
+                </button>
               </div>
 
               <!-- ========================================================= -->
@@ -960,6 +963,196 @@
                   </div>
                 </section>
               </div>
+
+              <!-- ========================================================= -->
+              <!-- SUB-TAB 7: PER-GAME VR HUD & CONTEXT PRESETS              -->
+              <!-- ========================================================= -->
+              <div id="game-subtab-vr" class="game-subtab-pane hidden">
+                <section class="game-card">
+                  <div class="game-card-header" style="margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                      <h3>🥽 PER-GAME VR HUD OVERLAY</h3>
+                      <span id="gameVrProfileBadge" class="step-status-pill pending" style="font-size: 0.72rem;">Using Global Defaults</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      <button type="button" id="btnGameRecenterVrHud" class="hud-btn-ghost sm" title="Recenter cockpit VR overlay to your current gaze">RECENTER VR VIEW</button>
+                      <button type="button" id="btnGameResetVrSettings" class="hud-btn-ghost sm" title="Clear this game's custom VR override and inherit Global VR Defaults">RESET TO GLOBAL</button>
+                    </div>
+                  </div>
+
+                  <div style="padding: 10px 12px; border-radius: 8px; background: var(--bg-deep, rgba(0,0,0,0.22)); border: 1px solid rgba(56,189,248,0.16); margin-bottom: 12px;">
+                    <label for="chkGameVrOverride" style="margin: 0; display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600;">
+                      <input type="checkbox" id="chkGameVrOverride">
+                      <span>Override Global VR Settings for this Game</span>
+                    </label>
+                    <span class="input-hint" style="display: block; margin-top: 4px;">
+                      When unchecked, this game automatically inherits your Global VR Defaults from <strong>Settings &rarr; Floating HUD Overlay &rarr; VR Overlay</strong>. Enable to customize cockpit/wrist placement and presets specifically for this game &amp; headset.
+                    </span>
+                  </div>
+
+                  <div id="gameVrOverrideBody">
+                    <!-- Game-Specific Presets & Conditional Telemetry Auto-Switch -->
+                    <div style="margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: var(--bg-deep, rgba(0,0,0,0.22)); border: 1px solid rgba(56,189,248,0.16); display: flex; flex-direction: column; gap: 8px;">
+                      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <label for="gameVrPresetSelect" style="margin: 0; font-size: 0.82rem; font-weight: 600;">Game VR Preset:</label>
+                        <select id="gameVrPresetSelect" class="hud-select" style="min-width: 150px; flex: 1 1 150px;"></select>
+                        <input type="text" id="gameVrPresetNameInput" class="hud-input" placeholder="New preset name..." style="max-width: 170px; padding: 5px 8px; font-size: 0.8rem;">
+                        <button type="button" id="btnGameSaveVrPreset" class="hud-btn-secondary sm">SAVE AS PRESET</button>
+                        <button type="button" id="btnGameDeleteVrPreset" class="hud-btn-ghost sm" style="color: #f87171;">DELETE PRESET</button>
+                      </div>
+                      <div id="gameVrAutoSwitchWrap" style="display: none;">
+                        <label for="chkGameVrAutoSwitch" style="margin: 0; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 0.82rem;">
+                          <input type="checkbox" id="chkGameVrAutoSwitch">
+                          <span>Auto-Switch VR HUD Presets by Game Telemetry State</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="form-grid">
+                      <div class="form-group">
+                        <label for="gameVrAnchorSelect">VR Anchor Space</label>
+                        <select id="gameVrAnchorSelect" class="hud-select">
+                          <option value="cockpit">Cockpit / Seated Space</option>
+                          <option value="hmd">HMD-Locked (Follows Head)</option>
+                          <option value="wrist_left">Left Wrist / Forearm</option>
+                          <option value="wrist_right">Right Wrist / Forearm</option>
+                        </select>
+                      </div>
+
+                      <div class="form-group" style="display: flex; align-items: flex-end; padding-bottom: 4px;">
+                        <label for="gameVrWristAutoHideCheck" style="margin: 0; display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                          <input type="checkbox" id="gameVrWristAutoHideCheck" checked>
+                          <span>Wrist Auto-Hide (Palm Up Only)</span>
+                        </label>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="gameVrScaleSlider">VR Scale</label>
+                          <span id="gameVrScaleVal" class="slider-val">1.00x</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrScaleSlider" data-step="-0.02">−</button>
+                          <input type="range" id="gameVrScaleSlider" class="hud-slider" min="0.40" max="2.50" step="0.02" value="1.00" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrScaleSlider" data-step="0.02">+</button>
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="gameVrOpacitySlider">VR Opacity</label>
+                          <span id="gameVrOpacityVal" class="slider-val">95%</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrOpacitySlider" data-step="-2">−</button>
+                          <input type="range" id="gameVrOpacitySlider" class="hud-slider" min="20" max="100" step="2" value="95" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrOpacitySlider" data-step="2">+</button>
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="gameVrOffsetXSlider">VR X Axis (Left / Right)</label>
+                          <span id="gameVrOffsetXVal" class="slider-val">0.00 m</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrOffsetXSlider" data-step="-0.01">−</button>
+                          <input type="range" id="gameVrOffsetXSlider" class="hud-slider" min="-3.50" max="3.50" step="0.01" value="0.00" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrOffsetXSlider" data-step="0.01">+</button>
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="gameVrOffsetYSlider">VR Y Axis (Down / Up)</label>
+                          <span id="gameVrOffsetYVal" class="slider-val">-0.12 m</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrOffsetYSlider" data-step="-0.01">−</button>
+                          <input type="range" id="gameVrOffsetYSlider" class="hud-slider" min="-2.50" max="2.50" step="0.01" value="-0.12" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrOffsetYSlider" data-step="0.01">+</button>
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="gameVrDepthSlider">VR Z Axis (Distance)</label>
+                          <span id="gameVrDepthVal" class="slider-val">1.25 m</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrDepthSlider" data-step="-0.01">−</button>
+                          <input type="range" id="gameVrDepthSlider" class="hud-slider" min="0.30" max="5.00" step="0.01" value="1.25" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrDepthSlider" data-step="0.01">+</button>
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="gameVrCurvatureSlider">VR Curvature</label>
+                          <span id="gameVrCurvatureVal" class="slider-val">12%</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrCurvatureSlider" data-step="-2">−</button>
+                          <input type="range" id="gameVrCurvatureSlider" class="hud-slider" min="0" max="50" step="2" value="12" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrCurvatureSlider" data-step="2">+</button>
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="gameVrRollSlider">VR Roll / Level</label>
+                          <span id="gameVrRollVal" class="slider-val">0°</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrRollSlider" data-step="-1">−</button>
+                          <input type="range" id="gameVrRollSlider" class="hud-slider" min="-45" max="45" step="1" value="0" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrRollSlider" data-step="1">+</button>
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="gameVrYawSlider">VR Yaw</label>
+                          <span id="gameVrYawVal" class="slider-val">0°</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrYawSlider" data-step="-1">−</button>
+                          <input type="range" id="gameVrYawSlider" class="hud-slider" min="-60" max="60" step="1" value="0" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrYawSlider" data-step="1">+</button>
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="gameVrPitchSlider">VR Pitch</label>
+                          <span id="gameVrPitchVal" class="slider-val">0°</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrPitchSlider" data-step="-1">−</button>
+                          <input type="range" id="gameVrPitchSlider" class="hud-slider" min="-45" max="45" step="1" value="0" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="gameVrPitchSlider" data-step="1">+</button>
+                        </div>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="gameVrHmdSmoothingSlider">VR HMD-Locked Stabilization</label>
+                          <span id="gameVrHmdSmoothingVal" class="slider-val">60%</span>
+                        </div>
+                        <input type="range" id="gameVrHmdSmoothingSlider" class="hud-slider" min="0" max="95" step="5" value="60">
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="gameVrWristSmoothingSlider">VR Wrist Stabilization</label>
+                          <span id="gameVrWristSmoothingVal" class="slider-val">60%</span>
+                        </div>
+                        <input type="range" id="gameVrWristSmoothingSlider" class="hud-slider" min="0" max="95" step="5" value="60">
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
             </div>
 
           </main>
@@ -1655,11 +1848,21 @@
       <!-- TAB 2: SETTINGS MENU                                          -->
       <!-- ============================================================= -->
       <section id="tab-settings" class="tab-pane hidden" tabindex="0">
-          
+          <div class="settings-toolbar">
+            <span style="font-size: 0.8rem; color: var(--text-muted);">Click any section header to expand or collapse settings groups.</span>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <button type="button" id="btnSettingsExpandAll" class="hud-btn-ghost sm">EXPAND ALL</button>
+              <button type="button" id="btnSettingsCollapseAll" class="hud-btn-ghost sm">COLLAPSE ALL</button>
+            </div>
+          </div>
+
           <!-- ASSISTANT IDENTITY & AI VOICE PANEL -->
-          <div class="settings-card hud-card">
-            <div class="settings-card-header card-header">
-              <h3 class="card-title">ASSISTANT IDENTITY & AI VOICE</h3>
+          <div class="settings-card hud-card settings-accordion" data-settings-section="identity">
+            <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="true">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <h3 class="card-title">ASSISTANT IDENTITY & AI VOICE</h3>
+              </div>
               <div class="header-actions card-header-actions" style="display: flex; align-items: center; gap: 8px;">
                 <span id="topSaveStatusMsg" class="save-status-text" style="font-size: 0.82rem; color: var(--accent-emerald); font-weight: 500;"></span>
                 <button type="button" id="btn-save-settings" class="btn-primary hud-btn-primary sm" title="Save all settings and agent name">SAVE SETTINGS</button>
@@ -1837,12 +2040,12 @@
           </div>
 
           <!-- MODEL & REASONING CONFIGURATION -->
-          <div class="settings-card hud-card">
-            <div class="settings-card-header card-header">
-              <h3 class="card-title">MODEL & REASONING ENDPOINTS</h3>
-              <button type="button" id="btn-refresh-models" class="btn-secondary-sm hud-btn-secondary sm" title="Check Google GenAI for new model releases">
-                <span class="icon">🔄</span> Refresh Available Models
-              </button>
+          <div class="settings-card hud-card settings-accordion collapsed" data-settings-section="models">
+            <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <h3 class="card-title">MODEL & REASONING ENDPOINTS</h3>
+              </div>
             </div>
 
             <div class="card-body">
@@ -1945,9 +2148,12 @@
           </div>
 
           <!-- Card: Audio & Hands-Free Protocols -->
-          <div class="hud-card">
-            <div class="card-header">
-              <span class="card-title">AUDIO HARDWARE & SPEECH CONTROLS</span>
+          <div class="hud-card settings-accordion collapsed" data-settings-section="audio">
+            <div class="card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <span class="card-title">AUDIO HARDWARE & SPEECH CONTROLS</span>
+              </div>
               <button class="hud-btn-ghost sm" id="refreshDevicesBtn">REFRESH HARDWARE</button>
             </div>
             <div class="card-body">
@@ -2146,9 +2352,12 @@
           </div>
 
           <!-- Card: User Voice Biometrics & Target Speaker Filter -->
-          <div class="hud-card" id="voiceBiometricsCard">
-            <div class="card-header">
-              <span class="card-title">USER VOICE TRAINING & TARGET SPEAKER FILTER</span>
+          <div class="hud-card settings-accordion collapsed" id="voiceBiometricsCard" data-settings-section="voice_training">
+            <div class="card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <span class="card-title">USER VOICE TRAINING & TARGET SPEAKER FILTER</span>
+              </div>
               <span id="voiceProfileBadge" class="card-tag not-enrolled">NOT CALIBRATED</span>
             </div>
             <div class="card-body">
@@ -2247,9 +2456,12 @@
           </div>
 
           <!-- Card: Desktop Vision & Automation Hook (Preparatory) -->
-          <div class="hud-card">
-            <div class="card-header">
-              <span class="card-title">DESKTOP VISION & AUTOMATION HOOK</span>
+          <div class="hud-card settings-accordion collapsed" data-settings-section="vision">
+            <div class="card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <span class="card-title">DESKTOP VISION & AUTOMATION HOOK</span>
+              </div>
               <span class="card-tag">DESKTOP HOOK</span>
             </div>
             <div class="card-body">
@@ -2296,39 +2508,14 @@
             </div>
           </div>
 
-          <!-- Card: Main Window & System Tray -->
-          <div class="hud-card">
-            <div class="card-header">
-              <span class="card-title">MAIN WINDOW &amp; SYSTEM TRAY</span>
-              <span class="card-tag">WINDOW</span>
-            </div>
-            <div class="card-body">
-              <div class="form-grid">
-                <div class="form-group full">
-                  <div style="display: flex; align-items: center;">
-                    <label class="hud-checkbox" style="margin: 0;">
-                      <input type="checkbox" id="minimizeToTrayCheck">
-                      <span>Minimize Main Program To System Tray</span>
-                    </label>
-                    <span class="aether-help-wrap">
-                      <button type="button" class="aether-help-btn" aria-label="Minimize to System Tray Help">?</button>
-                      <span class="aether-help-popover" role="tooltip">
-                        <strong>Checked:</strong> Minimizing or closing (<code>X</code>) hides the main Aether window to the Windows System Tray so voice, hotkeys, and Game Mode keep running.<br><br>
-                        <strong>Unchecked:</strong> Minimizing sends the main program to the Windows Taskbar (and clicking <code>X</code> exits Aether).
-                      </span>
-                    </span>
-                  </div>
-                  <span class="input-hint">Controls whether the main Aether window hides in the System Tray or minimizes to the Windows Taskbar.</span>
-                </div>
+          <!-- Card: Floating HUD Overlay (Desktop HUD + Nested VR Overlay) -->
+          <div class="hud-card settings-accordion collapsed" data-settings-section="hud">
+            <div class="card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <span class="card-title">FLOATING HUD OVERLAY</span>
               </div>
-            </div>
-          </div>
-
-          <!-- Card: Floating HUD Overlay -->
-          <div class="hud-card">
-            <div class="card-header">
-              <span class="card-title">FLOATING HUD OVERLAY</span>
-              <span class="card-tag">DESKTOP HUD</span>
+              <span class="card-tag">DESKTOP &amp; VR HUD</span>
             </div>
             <div class="card-body">
               <div class="form-grid">
@@ -2380,140 +2567,6 @@
                   </div>
                   <input type="range" id="dotSizeSlider" class="hud-slider" min="12" max="48" step="2" value="22">
                   <span class="input-hint">Adjusts the floating dot diameter in Dot Mode without changing Mini, Normal, or Max.</span>
-                </div>
-
-                <!-- Unified VR Overlay Settings (OpenVR / SteamVR: Dot, Mini, Normal, Max) -->
-                <div class="form-group full" style="margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--border-subtle, rgba(255,255,255,0.08));">
-                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
-                    <label for="vrHudEnabledCheck" style="margin: 0; display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                      <input type="checkbox" id="vrHudEnabledCheck" checked>
-                      <span>Mirror HUD &amp; Dot in VR (OpenVR / SteamVR)</span>
-                    </label>
-                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                      <button type="button" id="btnToggleOpenXrLayer" class="hud-btn-ghost sm" title="Register or unregister Aether's lightweight C++ OpenXR Implicit API Layer (works with Meta Link, VDXR, SteamVR OpenXR, WMR)">ENABLE OPENXR LAYER</button>
-                      <button type="button" id="btnRecenterVrHud" class="hud-btn-ghost sm" title="Snap the cockpit VR overlay directly in front of your current gaze">RECENTER VR VIEW</button>
-                      <button type="button" id="btnResetVrSettings" class="hud-btn-ghost sm" title="Restore VR overlay position, depth, scale, and curvature to defaults and recenter">RESET VR DEFAULTS</button>
-                    </div>
-                  </div>
-                  <span id="vrDotStatusHint" class="input-hint" style="display: block; margin-top: 4px;">Auto-activates when SteamVR or an OpenXR game is running. Applies unified 3D placement to Dot, Mini, Normal, and Max modes.</span>
-                </div>
-
-                <div class="form-group">
-                  <label for="vrRuntimeSelect">VR Runtime Backend</label>
-                  <select id="vrRuntimeSelect" class="hud-select">
-                    <option value="auto" selected>Auto (SteamVR / OpenXR)</option>
-                    <option value="openvr">SteamVR (OpenVR Native D3D11)</option>
-                    <option value="openxr">OpenXR (Native API Layer)</option>
-                  </select>
-                  <span class="input-hint">Auto uses SteamVR when active and automatically attaches to native OpenXR games (Meta Link, VDXR, WMR) via Aether's API Layer.</span>
-                </div>
-
-                <div class="form-group">
-                  <label for="vrHudAnchorSelect">VR Anchor Space</label>
-                  <select id="vrHudAnchorSelect" class="hud-select">
-                    <option value="cockpit" selected>Cockpit / Seated Space (Recommended)</option>
-                    <option value="hmd">HMD-Locked (Follows Head)</option>
-                    <option value="wrist_left">Left Wrist / Forearm</option>
-                    <option value="wrist_right">Right Wrist / Forearm</option>
-                  </select>
-                  <span class="input-hint">Cockpit locks Aether in front of your seated view; click Recenter VR View to snap to your current gaze.</span>
-                </div>
-
-                <div class="form-group">
-                  <div class="slider-header">
-                    <label for="vrHudScaleSlider">VR Scale</label>
-                    <span id="vrHudScaleVal" class="slider-val">1.0x</span>
-                  </div>
-                  <input type="range" id="vrHudScaleSlider" class="hud-slider" min="0.4" max="2.5" step="0.1" value="1.0">
-                  <span class="input-hint">Scales the physical size of the Dot, Mini, Normal, and Max overlays inside VR.</span>
-                </div>
-
-                <div class="form-group">
-                  <div class="slider-header">
-                    <label for="vrHudOffsetXSlider">VR X Axis (Left / Right)</label>
-                    <span id="vrHudOffsetXVal" class="slider-val">0.00 m</span>
-                  </div>
-                  <input type="range" id="vrHudOffsetXSlider" class="hud-slider" min="-3.5" max="3.5" step="0.02" value="0.0">
-                  <span class="input-hint">Moves the VR overlay left (negative) or right (positive); 0.00 m is dead center.</span>
-                </div>
-
-                <div class="form-group">
-                  <div class="slider-header">
-                    <label for="vrHudOffsetYSlider">VR Y Axis (Down / Up)</label>
-                    <span id="vrHudOffsetYVal" class="slider-val">-0.12 m</span>
-                  </div>
-                  <input type="range" id="vrHudOffsetYSlider" class="hud-slider" min="-2.5" max="2.5" step="0.02" value="-0.12">
-                  <span class="input-hint">Moves the VR overlay down (negative) or up (positive); 0.00 m is eye level.</span>
-                </div>
-
-                <div class="form-group">
-                  <div class="slider-header">
-                    <label for="vrHudDepthSlider">VR Z Axis (Distance)</label>
-                    <span id="vrHudDepthVal" class="slider-val">1.25 m</span>
-                  </div>
-                  <input type="range" id="vrHudDepthSlider" class="hud-slider" min="0.3" max="5.0" step="0.05" value="1.25">
-                  <span class="input-hint">Focal distance in meters from your eyes (1.1–1.5 m is most comfortable).</span>
-                </div>
-
-                <div class="form-group">
-                  <div class="slider-header">
-                    <label for="vrHudCurvatureSlider">VR Curvature (Normal &amp; Max)</label>
-                    <span id="vrHudCurvatureVal" class="slider-val">12%</span>
-                  </div>
-                  <input type="range" id="vrHudCurvatureSlider" class="hud-slider" min="0" max="50" step="1" value="12">
-                  <span class="input-hint">Adds a subtle cockpit wrap-around curve to wide Normal/Max HUD panels.</span>
-                </div>
-
-                <div class="form-group">
-                  <div class="slider-header">
-                    <label for="vrHudRollSlider">VR Roll / Level (Bank Left / Right)</label>
-                    <span id="vrHudRollVal" class="slider-val">0°</span>
-                  </div>
-                  <input type="range" id="vrHudRollSlider" class="hud-slider" min="-45" max="45" step="1" value="0">
-                  <span class="input-hint">Levels the HUD if it appears tilted or listing to the left/right in your cockpit view.</span>
-                </div>
-
-                <div class="form-group">
-                  <div class="slider-header">
-                    <label for="vrHudYawSlider">VR Yaw (Turn Left / Right)</label>
-                    <span id="vrHudYawVal" class="slider-val">0°</span>
-                  </div>
-                  <input type="range" id="vrHudYawSlider" class="hud-slider" min="-60" max="60" step="1" value="0">
-                  <span class="input-hint">Angles the panel left or right around its vertical axis (great for side cockpit MFDs).</span>
-                </div>
-
-                <div class="form-group">
-                  <div class="slider-header">
-                    <label for="vrHudPitchSlider">VR Pitch (Tilt Down / Up)</label>
-                    <span id="vrHudPitchVal" class="slider-val">0°</span>
-                  </div>
-                  <input type="range" id="vrHudPitchSlider" class="hud-slider" min="-45" max="45" step="1" value="0">
-                  <span class="input-hint">Tilts the panel forward or backward to match your cockpit dash or wrist angle.</span>
-                </div>
-
-                <div class="form-group">
-                  <div class="slider-header">
-                    <label for="vrHmdSmoothingSlider">VR HMD-Locked Stabilization</label>
-                    <span id="vrHmdSmoothingVal" class="slider-val">60%</span>
-                  </div>
-                  <input type="range" id="vrHmdSmoothingSlider" class="hud-slider" min="0" max="95" step="5" value="60">
-                  <span class="input-hint">Smooths out minor head tremor when anchored to HMD-Locked (0% = raw tracking, 60–85% = steady reading).</span>
-                </div>
-
-                <div class="form-group">
-                  <div class="slider-header">
-                    <label for="vrWristSmoothingSlider">VR Wrist Stabilization</label>
-                    <span id="vrWristSmoothingVal" class="slider-val">60%</span>
-                  </div>
-                  <input type="range" id="vrWristSmoothingSlider" class="hud-slider" min="0" max="95" step="5" value="60">
-                  <span class="input-hint">Smooths out minor hand/controller tremor when anchored to the wrist (0% = raw tracking, 60–85% = steady reading).</span>
-                  <div style="margin-top: 12px;">
-                    <label for="vrWristAutoHideCheck" style="margin: 0; display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                      <input type="checkbox" id="vrWristAutoHideCheck" checked>
-                      <span>Wrist Auto-Hide (Palm Up Only)</span>
-                    </label>
-                    <span class="input-hint">Hides the wrist HUD while your arm is down and reveals it when you turn your palm up.</span>
-                  </div>
                 </div>
 
                 <!-- Custom HUD Status Colors (Applies to Dot, Mini, Normal, and Max) -->
@@ -2568,14 +2621,207 @@
                   </div>
                   <span class="input-hint" id="gameModeKeybindHint">Click the button and press any key or combo (default: Ctrl+Shift+G) to toggle Game Mode focus on/off globally across all apps.</span>
                 </div>
+
+                <!-- Nested Collapsible: Global VR Overlay Settings (Double-Collapse inside HUD) -->
+                <div class="form-group full settings-nested-accordion collapsed" id="settings-vr-accordion" data-settings-section="hud_vr">
+                  <div class="settings-nested-header" role="button" tabindex="0" aria-expanded="false">
+                    <div class="settings-title-wrap">
+                      <span class="settings-accordion-chevron">▾</span>
+                      <strong style="font-size: 0.88rem; letter-spacing: 0.04em;">🥽 VR OVERLAY (GLOBAL DEFAULTS)</strong>
+                      <span id="vrProfileBadge" class="step-status-pill done" style="font-size: 0.7rem;" title="Global VR defaults (games without an override inherit these)">Global Defaults</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      <button type="button" id="btnToggleOpenXrLayer" class="hud-btn-ghost sm" title="Register or unregister Aether's lightweight C++ OpenXR Implicit API Layer (works with Meta Link, VDXR, SteamVR OpenXR, WMR)">ENABLE OPENXR LAYER</button>
+                      <button type="button" id="btnRecenterVrHud" class="hud-btn-ghost sm" title="Snap the cockpit VR overlay directly in front of your current gaze">RECENTER VR VIEW</button>
+                      <button type="button" id="btnResetVrSettings" class="hud-btn-ghost sm" title="Restore global VR overlay defaults and recenter">RESET HUD</button>
+                    </div>
+                  </div>
+                  <div class="settings-nested-body">
+                    <div class="form-grid">
+                      <div class="form-group full">
+                        <label for="vrHudEnabledCheck" style="margin: 0; display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                          <input type="checkbox" id="vrHudEnabledCheck" checked>
+                          <span>Mirror HUD &amp; Dot in VR (OpenVR / SteamVR / OpenXR)</span>
+                        </label>
+                        <span id="vrDotStatusHint" class="input-hint" style="display: block; margin-top: 4px;">Auto-activates when SteamVR or an OpenXR game runs. Per-game placement overrides &amp; presets live under <strong>Games &rarr; VR HUD</strong>.</span>
+                      </div>
+
+                      <div class="form-group">
+                        <label for="vrRuntimeSelect">VR Runtime Backend</label>
+                        <select id="vrRuntimeSelect" class="hud-select">
+                          <option value="auto" selected>Auto (SteamVR / OpenXR)</option>
+                          <option value="openvr">SteamVR (OpenVR Native D3D11)</option>
+                          <option value="openxr">OpenXR (Native API Layer)</option>
+                        </select>
+                        <span class="input-hint">Auto uses SteamVR when active and attaches to OpenXR games via Aether's API Layer.</span>
+                      </div>
+
+                      <div class="form-group">
+                        <label for="vrHudAnchorSelect">VR Anchor Space</label>
+                        <select id="vrHudAnchorSelect" class="hud-select">
+                          <option value="cockpit" selected>Cockpit / Seated Space (Recommended)</option>
+                          <option value="hmd">HMD-Locked (Follows Head)</option>
+                          <option value="wrist_left">Left Wrist / Forearm</option>
+                          <option value="wrist_right">Right Wrist / Forearm</option>
+                        </select>
+                        <span class="input-hint">Default anchor space for desktop VR and any game without a custom override.</span>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="vrHudScaleSlider">VR Scale</label>
+                          <span id="vrHudScaleVal" class="slider-val">1.00x</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudScaleSlider" data-step="-0.02" aria-label="Decrease VR Scale">−</button>
+                          <input type="range" id="vrHudScaleSlider" class="hud-slider" min="0.40" max="2.50" step="0.02" value="1.00" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudScaleSlider" data-step="0.02" aria-label="Increase VR Scale">+</button>
+                        </div>
+                        <span class="input-hint">Scales the physical size of the Dot, Mini, Normal, and Max overlays inside VR.</span>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="vrHudOpacitySlider">VR Opacity</label>
+                          <span id="vrHudOpacityVal" class="slider-val">95%</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudOpacitySlider" data-step="-2" aria-label="Decrease VR Opacity">−</button>
+                          <input type="range" id="vrHudOpacitySlider" class="hud-slider" min="20" max="100" step="2" value="95" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudOpacitySlider" data-step="2" aria-label="Increase VR Opacity">+</button>
+                        </div>
+                        <span class="input-hint">Adjusts VR overlay transparency (20%–100%) across OpenVR and OpenXR.</span>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="vrHudOffsetXSlider">VR X Axis (Left / Right)</label>
+                          <span id="vrHudOffsetXVal" class="slider-val">0.00 m</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudOffsetXSlider" data-step="-0.01" aria-label="Move VR HUD Left">−</button>
+                          <input type="range" id="vrHudOffsetXSlider" class="hud-slider" min="-3.50" max="3.50" step="0.01" value="0.00" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudOffsetXSlider" data-step="0.01" aria-label="Move VR HUD Right">+</button>
+                        </div>
+                        <span class="input-hint">Moves the VR overlay left (negative) or right (positive); 0.00 m is dead center.</span>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="vrHudOffsetYSlider">VR Y Axis (Down / Up)</label>
+                          <span id="vrHudOffsetYVal" class="slider-val">-0.12 m</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudOffsetYSlider" data-step="-0.01" aria-label="Move VR HUD Down">−</button>
+                          <input type="range" id="vrHudOffsetYSlider" class="hud-slider" min="-2.50" max="2.50" step="0.01" value="-0.12" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudOffsetYSlider" data-step="0.01" aria-label="Move VR HUD Up">+</button>
+                        </div>
+                        <span class="input-hint">Moves the VR overlay down (negative) or up (positive); 0.00 m is eye level.</span>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="vrHudDepthSlider">VR Z Axis (Distance)</label>
+                          <span id="vrHudDepthVal" class="slider-val">1.25 m</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudDepthSlider" data-step="-0.01" aria-label="Bring VR HUD Closer">−</button>
+                          <input type="range" id="vrHudDepthSlider" class="hud-slider" min="0.30" max="5.00" step="0.01" value="1.25" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudDepthSlider" data-step="0.01" aria-label="Push VR HUD Farther">+</button>
+                        </div>
+                        <span class="input-hint">Focal distance in meters from your eyes (1.1–1.5 m is most comfortable).</span>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="vrHudCurvatureSlider">VR Curvature (Normal &amp; Max)</label>
+                          <span id="vrHudCurvatureVal" class="slider-val">12%</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudCurvatureSlider" data-step="-2" aria-label="Decrease VR Curvature">−</button>
+                          <input type="range" id="vrHudCurvatureSlider" class="hud-slider" min="0" max="50" step="2" value="12" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudCurvatureSlider" data-step="2" aria-label="Increase VR Curvature">+</button>
+                        </div>
+                        <span class="input-hint">Adds a subtle cockpit wrap-around curve to wide Normal/Max HUD panels.</span>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="vrHudRollSlider">VR Roll / Level (Bank Left / Right)</label>
+                          <span id="vrHudRollVal" class="slider-val">0°</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudRollSlider" data-step="-1" aria-label="Roll VR HUD Left">−</button>
+                          <input type="range" id="vrHudRollSlider" class="hud-slider" min="-45" max="45" step="1" value="0" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudRollSlider" data-step="1" aria-label="Roll VR HUD Right">+</button>
+                        </div>
+                        <span class="input-hint">Levels the HUD if it appears tilted or listing to the left/right in your cockpit view.</span>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="vrHudYawSlider">VR Yaw (Turn Left / Right)</label>
+                          <span id="vrHudYawVal" class="slider-val">0°</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudYawSlider" data-step="-1" aria-label="Turn VR HUD Left">−</button>
+                          <input type="range" id="vrHudYawSlider" class="hud-slider" min="-60" max="60" step="1" value="0" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudYawSlider" data-step="1" aria-label="Turn VR HUD Right">+</button>
+                        </div>
+                        <span class="input-hint">Angles the panel left or right around its vertical axis (great for side cockpit MFDs).</span>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="vrHudPitchSlider">VR Pitch (Tilt Down / Up)</label>
+                          <span id="vrHudPitchVal" class="slider-val">0°</span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudPitchSlider" data-step="-1" aria-label="Tilt VR HUD Down">−</button>
+                          <input type="range" id="vrHudPitchSlider" class="hud-slider" min="-45" max="45" step="1" value="0" style="flex: 1;">
+                          <button type="button" class="hud-btn-ghost sm vr-step-btn" data-target="vrHudPitchSlider" data-step="1" aria-label="Tilt VR HUD Up">+</button>
+                        </div>
+                        <span class="input-hint">Tilts the panel forward or backward to match your cockpit dash or wrist angle.</span>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="vrHmdSmoothingSlider">VR HMD-Locked Stabilization</label>
+                          <span id="vrHmdSmoothingVal" class="slider-val">60%</span>
+                        </div>
+                        <input type="range" id="vrHmdSmoothingSlider" class="hud-slider" min="0" max="95" step="5" value="60">
+                        <span class="input-hint">Smooths out minor head tremor when anchored to HMD-Locked (0% = raw tracking, 60–85% = steady reading).</span>
+                      </div>
+
+                      <div class="form-group">
+                        <div class="slider-header">
+                          <label for="vrWristSmoothingSlider">VR Wrist Stabilization</label>
+                          <span id="vrWristSmoothingVal" class="slider-val">60%</span>
+                        </div>
+                        <input type="range" id="vrWristSmoothingSlider" class="hud-slider" min="0" max="95" step="5" value="60">
+                        <span class="input-hint">Smooths out minor hand/controller tremor when anchored to the wrist (0% = raw tracking, 60–85% = steady reading).</span>
+                        <div style="margin-top: 12px;">
+                          <label for="vrWristAutoHideCheck" style="margin: 0; display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                            <input type="checkbox" id="vrWristAutoHideCheck" checked>
+                            <span>Wrist Auto-Hide (Palm Up Only)</span>
+                          </label>
+                          <span class="input-hint">Hides the wrist HUD while your arm is down and reveals it when you turn your palm up.</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
           <!-- Card: Hardware Telemetry & Thermal Warnings -->
-          <div class="hud-card">
-            <div class="card-header">
-              <span class="card-title">HARDWARE TELEMETRY &amp; THERMAL WARNINGS</span>
+          <div class="hud-card settings-accordion collapsed" data-settings-section="hardware">
+            <div class="card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <span class="card-title">HARDWARE TELEMETRY &amp; THERMAL WARNINGS</span>
+              </div>
               <span class="card-tag">RIG MONITOR</span>
             </div>
             <div class="card-body">
@@ -2628,9 +2874,12 @@
           </div>
 
           <!-- APPLICATION & STARTUP BEHAVIOR -->
-          <div class="settings-card hud-card">
-            <div class="settings-card-header card-header">
-              <h3 class="card-title">APPLICATION & STARTUP BEHAVIOR</h3>
+          <div class="settings-card hud-card settings-accordion collapsed" data-settings-section="startup">
+            <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <h3 class="card-title">APPLICATION & STARTUP BEHAVIOR</h3>
+              </div>
               <span class="card-tag">WINDOWS OS</span>
             </div>
 
@@ -2658,8 +2907,8 @@
                   </div>
                 </div>
 
-                <!-- Row: Color Theme -->
-                <div class="grid-row row-single" style="margin-top: 12px;">
+                <!-- Row 2 (Option A): Color Theme (left) + Minimize Main Program to System Tray (right, below Start Minimized) -->
+                <div class="grid-row row-double" style="margin-top: 12px; align-items: start;">
                   <div class="form-group">
                     <label for="select-ui-theme">Color Theme</label>
                     <select id="select-ui-theme" class="hud-select">
@@ -2668,6 +2917,24 @@
                       <option value="light">Light Theme</option>
                     </select>
                     <span class="field-hint input-hint">Switch between Dark, Light, or automatically match your Windows theme.</span>
+                  </div>
+
+                  <div class="form-group toggle-group">
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                      <label class="toggle-container" style="margin: 0;">
+                        <input type="checkbox" id="minimizeToTrayCheck" />
+                        <span class="toggle-slider"></span>
+                        <span class="toggle-label">Minimize Main Program to System Tray</span>
+                      </label>
+                      <span class="aether-help-wrap">
+                        <button type="button" class="aether-help-btn" aria-label="Minimize to System Tray Help">?</button>
+                        <span class="aether-help-popover" role="tooltip">
+                          <strong>Checked:</strong> Minimizing or closing (<code>X</code>) hides the main Aether window to the Windows System Tray so voice, hotkeys, and Game Mode keep running.<br><br>
+                          <strong>Unchecked:</strong> Minimizing sends the main program to the Windows Taskbar (and clicking <code>X</code> exits Aether).
+                        </span>
+                      </span>
+                    </div>
+                    <span class="field-hint input-hint">Controls whether the main Aether window hides in the System Tray or minimizes to the Windows Taskbar.</span>
                   </div>
                 </div>
 
@@ -2692,6 +2959,63 @@
                       </button>
                     </div>
                     <span id="updateStatusText" class="field-hint input-hint">Checks against GitHub Releases (Retholtz/Aether-Desktop).</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- CROSS-DEVICE SYNC (GOOGLE DRIVE) -->
+          <div class="settings-card hud-card settings-accordion collapsed" id="driveSyncCard" data-settings-section="drive_sync">
+            <div class="settings-card-header card-header" role="button" tabindex="0" aria-expanded="false">
+              <div class="settings-title-wrap">
+                <span class="settings-accordion-chevron">▾</span>
+                <h3 class="card-title">☁️ Cross-Device Sync (Google Drive)</h3>
+              </div>
+              <span id="driveSyncDeviceBadge" class="card-tag">THIS DEVICE</span>
+            </div>
+            <div class="card-body">
+              <p class="input-hint" style="margin: 0 0 12px 0; line-height: 1.45;">
+                Sync your portable memories, TTRPG campaigns, game profiles, Character Rosters, STT lexicons, and preferences between Desktop &amp; Laptop via <code>Aether_Sync/</code> on Google Drive. API keys, OAuth tokens, audio devices, monitor coordinates, and per-headset VR offsets remain strictly local to each machine.
+              </p>
+
+              <div class="settings-grid form-grid">
+                <div class="grid-row row-double" style="align-items: center;">
+                  <div class="form-group toggle-group">
+                    <label class="toggle-container">
+                      <input type="checkbox" id="chkDriveSyncEnabled" />
+                      <span class="toggle-slider"></span>
+                      <span class="toggle-label">Enable Cross-Device Sync</span>
+                    </label>
+                    <span class="field-hint input-hint">Requires a signed-in Google account (User Accounts tab).</span>
+                  </div>
+
+                  <div class="form-group">
+                    <label style="margin: 0; display: inline-flex; align-items: center; gap: 8px; cursor: pointer;">
+                      <input type="checkbox" id="chkDriveSyncAuto" checked />
+                      <span>Auto-sync on startup &amp; shutdown</span>
+                    </label>
+                    <span class="field-hint input-hint">Pulls clean cloud updates on launch and pushes local changes on exit.</span>
+                  </div>
+                </div>
+
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--bg-deep, rgba(0,0,0,0.22)); border: 1px solid rgba(56,189,248,0.16);">
+                  <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <span id="driveSyncStatusPill" class="step-status-pill pending">IDLE</span>
+                    <span id="driveSyncLastTime" style="font-size: 0.82rem; color: var(--text-muted);">Never synced</span>
+                  </div>
+                  <button type="button" id="btnDriveSyncNow" class="hud-btn-secondary sm">🔄 Sync Now</button>
+                </div>
+
+                <!-- Conflict Resolution Banner (hidden unless state === 'conflict') -->
+                <div id="driveSyncConflictBanner" style="display: none; margin-top: 10px; padding: 12px 14px; border-radius: 8px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45);">
+                  <div style="font-weight: 600; color: #fbbf24; margin-bottom: 4px;">⚠️ Sync Conflict Detected</div>
+                  <div id="driveSyncConflictMessage" style="font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 10px;">
+                    Both this device and another device modified portable data since the last sync. Choose which copy to keep:
+                  </div>
+                  <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" id="btnDriveSyncKeepLocal" class="hud-btn-primary sm">Keep Local</button>
+                    <button type="button" id="btnDriveSyncKeepCloud" class="hud-btn-secondary sm">Keep Cloud</button>
                   </div>
                 </div>
               </div>
@@ -3910,6 +4234,39 @@
         <span class="fab-text" id="fabButtonText">START ASSISTANT</span>
       </button>
     </footer>
+  </div>
+
+  <!-- Modal: Cross-Device Google Drive Sync Conflict -->
+  <div id="modal-drive-sync-conflict" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="driveSyncConflictModalTitle" style="z-index: 100080;">
+    <div class="modal-card" style="max-width: 540px; border: 1px solid rgba(56, 189, 248, 0.5);">
+      <div class="modal-header" style="border-bottom: 1px solid rgba(56, 189, 248, 0.22);">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span style="font-size: 1.2rem;">☁️</span>
+          <h3 id="driveSyncConflictModalTitle" style="margin: 0; font-size: 1rem; color: var(--accent-cyan, #38bdf8);">Cloud Sync Conflict Detected</h3>
+        </div>
+        <button type="button" class="modal-close-btn" id="btnCloseDriveSyncConflictModal" title="Decide Later">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 16px; color: var(--text-main); font-size: 0.9rem; line-height: 1.55;">
+        <p id="driveSyncConflictModalMsg" style="margin: 0 0 12px 0;">
+          Both this device and Google Drive have modified portable data since your last sync. Choose which copy to keep:
+        </p>
+        <ul style="margin: 0; padding-left: 18px; color: var(--text-muted); font-size: 0.84rem; display: flex; flex-direction: column; gap: 6px;">
+          <li><strong>Use Local Data:</strong> Overwrites the Google Drive sync copy with this PC&rsquo;s current portable data.</li>
+          <li><strong>Use Cloud Data:</strong> Saves a local backup zip first, then applies the Google Drive copy without touching your machine-local audio, monitor, VR, or key settings.</li>
+        </ul>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 10px; padding: 12px 16px; border-top: 1px solid var(--border-subtle); flex-wrap: wrap;">
+        <button type="button" id="btnDriveSyncModalLater" class="hud-btn-ghost sm" style="padding: 8px 12px;">
+          Decide Later
+        </button>
+        <button type="button" id="btnDriveSyncModalKeepLocal" class="hud-btn-secondary sm" style="padding: 8px 14px; font-weight: 600;">
+          Use Local Data (Overwrite Cloud)
+        </button>
+        <button type="button" id="btnDriveSyncModalKeepCloud" class="btn-primary-sm" style="padding: 8px 14px; font-weight: 600;">
+          Use Cloud Data
+        </button>
+      </div>
+    </div>
   </div>
 
   <!-- Modal: Continuous Live Video High-Cost Confirmation -->

@@ -58,18 +58,6 @@ from security.crypto import protect_secret, unprotect_secret
 
 from core.config_manager import sync_config_schema, save_config_atomic
 
-from core.model_discovery import (
-
-    load_cached_categorized_models,
-
-    load_cached_models,
-
-    fetch_available_gemini_models,
-
-)
-
-
-
 logger = get_logger("Bridge")
 
 
@@ -673,6 +661,27 @@ class GuiBridge:
 
         self._oauth_mgr.on_status_change = lambda status: self._on_engine_event("oauth_status_updated", status)
 
+        self._sync_service = None
+
+        if self._engine is not None:
+            try:
+                self._engine.vr_hud_handler = self.handle_vr_hud_command
+            except Exception:
+                pass
+            hm = getattr(self._engine, "hotkey_manager", None)
+            if hm is not None:
+                hm.is_vr_active = lambda: bool(getattr(self, "_hud_bridge", None) and self._hud_bridge.is_vr_active())
+            ge = getattr(self._engine, "game_engine", None)
+            te = getattr(ge, "trigger_engine", None) if ge else None
+            if te is not None:
+                te.vr_preset_callback = lambda gid, preset: self.apply_vr_preset(preset, game_id=gid)
+
+        try:
+            from tools.os_controls import set_vr_hud_tool_handler
+            set_vr_hud_tool_handler(self.handle_vr_hud_tool)
+        except Exception:
+            pass
+
         register_ui_log_callback(self._on_log_record)
 
         self._last_audio_fp = get_windows_audio_fingerprint()
@@ -1146,6 +1155,14 @@ class GuiBridge:
 
                 return
 
+            if event_type == "vr_hud_reset":
+                self.reset_vr_settings()
+                return
+
+            if event_type == "vr_hud_voice_command" and isinstance(data, dict):
+                self.handle_vr_hud_command(data)
+                return
+
 
 
             if event_type == "status" and isinstance(data, dict):
@@ -1219,6 +1236,20 @@ class GuiBridge:
                     )
                 except Exception as hud_pref_err:
                     logger.debug(f"[GAME HUD PREF] Error applying game HUD preference: {hud_pref_err}")
+                hud_b = getattr(self, "_hud_bridge", None)
+                if hud_b is not None and hasattr(hud_b, "set_vr_context"):
+                    try:
+                        override_on = (
+                            bool(self.game_mgr.get_vr_override_enabled(gid))
+                            if (gid and hasattr(self, "game_mgr") and self.game_mgr and hasattr(self.game_mgr, "get_vr_override_enabled"))
+                            else False
+                        )
+                        target_vr_ctx = gid if (data.get("is_running") and gid and override_on) else "default"
+                        ctx_res = hud_b.set_vr_context(game_id=target_vr_ctx)
+                        if ctx_res.get("loaded_saved") and isinstance(ctx_res.get("settings"), dict):
+                            self._on_engine_event("vr_settings_updated", self._build_vr_settings_event_payload())
+                    except Exception:
+                        pass
                 if getattr(self, "_companion_server", None) is not None:
                     self._companion_server.broadcast("tabs_updated", self._build_companion_tabs_payload())
 
@@ -2043,6 +2074,7 @@ class GuiBridge:
                     normalize_vr_hud_offset_x,
                     normalize_vr_hud_offset_y,
                     normalize_vr_hud_scale,
+                    normalize_vr_opacity,
                     normalize_vr_pitch,
                     normalize_vr_roll,
                     normalize_vr_wrist_smoothing,
@@ -2090,6 +2122,8 @@ class GuiBridge:
                     ui_in["vr_hud_pitch"] = normalize_vr_pitch(ui_in["vr_hud_pitch"])
                 if "vr_hud_roll" in ui_in:
                     ui_in["vr_hud_roll"] = normalize_vr_roll(ui_in["vr_hud_roll"])
+                if "vr_opacity" in ui_in:
+                    ui_in["vr_opacity"] = normalize_vr_opacity(ui_in["vr_opacity"])
                 from ui.openxr_overlay_backend import normalize_vr_runtime
                 if "vr_wrist_auto_hide" in ui_in:
                     ui_in["vr_wrist_auto_hide"] = bool(ui_in["vr_wrist_auto_hide"])
@@ -2355,44 +2389,6 @@ class GuiBridge:
             {"id": "Japanese", "label": "Japanese Accent"}
 
         ]
-
-
-
-    def get_discovered_models(self) -> dict:
-
-        """Returns cached models grouped by chat, tts, and stt."""
-
-        return load_cached_categorized_models()
-
-
-
-    def refresh_discovered_models(self) -> dict:
-
-        """Forces a live model query and updates all three categories."""
-
-        try:
-
-            client = getattr(self.engine, "client", None)
-
-            if not client:
-
-                return {"success": False, "error": "API client not initialized."}
-
-            data = fetch_available_gemini_models(client)
-
-            return {
-
-                "success": True,
-
-                "categorized_models": data,
-
-                "models": data.get("chat_models", [])
-
-            }
-
-        except Exception as e:
-
-            return {"success": False, "error": str(e)}
 
 
 
@@ -3230,6 +3226,7 @@ class GuiBridge:
                 ui_cfg["vr_hud_yaw"] = d["vr_yaw"]
                 ui_cfg["vr_hud_pitch"] = d["vr_pitch"]
                 ui_cfg["vr_hud_roll"] = d["vr_roll"]
+                ui_cfg["vr_opacity"] = d["vr_opacity"]
                 ui_cfg["vr_wrist_auto_hide"] = d["vr_wrist_auto_hide"]
                 ui_cfg["vr_wrist_smoothing"] = d["vr_wrist_smoothing"]
                 ui_cfg["vr_hmd_smoothing"] = d["vr_hmd_smoothing"]
@@ -3240,6 +3237,7 @@ class GuiBridge:
             hud_b = getattr(self, "_hud_bridge", None)
             if hud_b is not None and hasattr(hud_b, "reset_vr_settings"):
                 hud_b.reset_vr_settings()
+            self._on_engine_event("vr_settings_updated", self._build_vr_settings_event_payload())
             return {"success": True, "defaults": dict(d)}
         except Exception as e:
             return {"success": False, "error": str(e)}
@@ -3268,6 +3266,7 @@ class GuiBridge:
                 normalize_vr_hud_offset_x,
                 normalize_vr_hud_offset_y,
                 normalize_vr_hud_scale,
+                normalize_vr_opacity,
                 normalize_vr_pitch,
                 normalize_vr_roll,
                 normalize_vr_wrist_smoothing,
@@ -3311,6 +3310,8 @@ class GuiBridge:
                 vr_norm_updates["vr_hud_pitch"] = normalize_vr_pitch(updates["vr_hud_pitch"])
             if "vr_hud_roll" in updates:
                 vr_norm_updates["vr_hud_roll"] = normalize_vr_roll(updates["vr_hud_roll"])
+            if "vr_opacity" in updates:
+                vr_norm_updates["vr_opacity"] = normalize_vr_opacity(updates["vr_opacity"])
             if "vr_wrist_auto_hide" in updates:
                 vr_norm_updates["vr_wrist_auto_hide"] = bool(updates["vr_wrist_auto_hide"])
             if "vr_wrist_smoothing" in updates:
@@ -3370,15 +3371,350 @@ class GuiBridge:
                         vr_hud_yaw=normalize_vr_yaw(updates["vr_hud_yaw"]) if "vr_hud_yaw" in updates else None,
                         vr_hud_pitch=normalize_vr_pitch(updates["vr_hud_pitch"]) if "vr_hud_pitch" in updates else None,
                         vr_hud_roll=normalize_vr_roll(updates["vr_hud_roll"]) if "vr_hud_roll" in updates else None,
+                        vr_opacity=normalize_vr_opacity(updates["vr_opacity"]) if "vr_opacity" in updates else None,
                         vr_wrist_auto_hide=bool(updates["vr_wrist_auto_hide"]) if "vr_wrist_auto_hide" in updates else None,
                         vr_wrist_smoothing=normalize_vr_wrist_smoothing(updates["vr_wrist_smoothing"]) if "vr_wrist_smoothing" in updates else None,
                         vr_hmd_smoothing=normalize_vr_hmd_smoothing(updates["vr_hmd_smoothing"]) if "vr_hmd_smoothing" in updates else None,
                         vr_runtime=str(updates["vr_runtime"]) if "vr_runtime" in updates else None,
                         show=(cur_mode in ("mini", "normal", "max")),
                     )
+            if vr_norm_updates and hud_b is not None and getattr(hud_b, "_vr_manager", None) is not None:
+                try:
+                    hud_b._vr_manager.save_current_to_profile()
+                except Exception:
+                    pass
             return {"success": True}
         except Exception as e:
             return {"success": False, "error": str(e)}
+
+    def _build_vr_settings_event_payload(self) -> dict:
+        ui_cfg = (self.get_raw_config() or {}).get("ui", {}) or {}
+        st = self.get_vr_status()
+        gid = st.get("game_id") or "default"
+        auto_sw = False
+        if gid != "default" and hasattr(self, "game_mgr") and self.game_mgr:
+            auto_sw = self.game_mgr.get_vr_preset_auto_switch(gid)
+        return {
+            "vr_hud_enabled": bool(ui_cfg.get("vr_hud_enabled", True)),
+            "vr_hud_anchor": ui_cfg.get("vr_hud_anchor", "cockpit"),
+            "vr_hud_offset_x": ui_cfg.get("vr_hud_offset_x", 0.0),
+            "vr_hud_offset_y": ui_cfg.get("vr_hud_offset_y", -0.12),
+            "vr_hud_depth": ui_cfg.get("vr_hud_depth", 1.25),
+            "vr_hud_scale": ui_cfg.get("vr_hud_scale", 1.00),
+            "vr_opacity": ui_cfg.get("vr_opacity", 0.95),
+            "vr_hud_curvature": ui_cfg.get("vr_hud_curvature", 0.12),
+            "vr_hud_yaw": ui_cfg.get("vr_hud_yaw", 0.0),
+            "vr_hud_pitch": ui_cfg.get("vr_hud_pitch", 0.0),
+            "vr_hud_roll": ui_cfg.get("vr_hud_roll", 0.0),
+            "headset_key": st.get("headset_key", "default_hmd"),
+            "headset_name": st.get("headset_name", "Default HMD"),
+            "game_id": gid,
+            "active_preset": st.get("active_preset", ""),
+            "presets": st.get("presets", {}),
+            "vr_preset_auto_switch": auto_sw,
+        }
+
+    def nudge_vr_hud(self, deltas: Optional[dict] = None) -> dict:
+        """Applies relative deltas to the VR HUD, persists per-headset/per-game, and notifies UI."""
+        hud_b = getattr(self, "_hud_bridge", None)
+        if hud_b is None or not hasattr(hud_b, "nudge_vr_hud"):
+            return {"success": False, "error": "HUD bridge not initialized"}
+        d = deltas if isinstance(deltas, dict) else {}
+        res = hud_b.nudge_vr_hud(
+            dx=float(d.get("dx", 0.0) or 0.0),
+            dy=float(d.get("dy", 0.0) or 0.0),
+            dz=float(d.get("dz", 0.0) or 0.0),
+            d_scale=float(d.get("d_scale", 0.0) or 0.0),
+            d_yaw=float(d.get("d_yaw", 0.0) or 0.0),
+            d_pitch=float(d.get("d_pitch", 0.0) or 0.0),
+            d_roll=float(d.get("d_roll", 0.0) or 0.0),
+            d_opacity=float(d.get("d_opacity", 0.0) or 0.0),
+            d_curvature=float(d.get("d_curvature", 0.0) or 0.0),
+        )
+        self._on_engine_event("vr_settings_updated", self._build_vr_settings_event_payload())
+        return res
+
+    def _get_seed_presets_for_game(self, game_id: Optional[str]):
+        """Returns `(seed_presets_or_none, has_auto_switch_triggers)` for `game_id`."""
+        gid = str(game_id or "").strip()
+        if not gid or gid == "default":
+            return (None, False)
+        if hasattr(self, "game_mgr") and self.game_mgr and hasattr(self.game_mgr, "get_module_vr_config"):
+            try:
+                mcfg = self.game_mgr.get_module_vr_config(gid) or {}
+                raw_presets = mcfg.get("default_vr_presets")
+                seed = raw_presets if isinstance(raw_presets, dict) else {}
+                return (seed, bool(mcfg.get("has_auto_switch_triggers", False)))
+            except Exception:
+                pass
+        return ({}, False)
+
+    def _resolve_vr_game_id(self, game_id: Optional[str] = None) -> Optional[str]:
+        if game_id is not None:
+            return game_id
+        if hasattr(self, "game_mgr") and self.game_mgr and getattr(self.game_mgr, "game_mode_enabled", False):
+            return self.game_mgr.data.get("active_profile") or "default"
+        return None
+
+    def get_vr_presets(self, game_id: Optional[str] = None) -> dict:
+        """Returns VR HUD presets, active slot badge, and auto-switch toggle state."""
+        gid = self._resolve_vr_game_id(game_id)
+        seed_presets, has_auto = self._get_seed_presets_for_game(gid)
+        hud_b = getattr(self, "_hud_bridge", None)
+        if hud_b is not None and hasattr(hud_b, "get_vr_presets"):
+            try:
+                res = hud_b.get_vr_presets(game_id=gid, seed_presets=seed_presets)
+            except TypeError:
+                res = hud_b.get_vr_presets(game_id=gid)
+        else:
+            from ui.vr_overlay_manager import DEFAULT_VR_PRESETS
+            res = {
+                "success": True,
+                "presets": dict(seed_presets) if seed_presets else dict(DEFAULT_VR_PRESETS),
+                "active_preset": "",
+                "headset_key": "default_hmd",
+                "headset_name": "Default HMD",
+                "game_id": gid or "default",
+            }
+        eff_gid = res.get("game_id") or gid or "default"
+        auto_sw = False
+        if hasattr(self, "game_mgr") and self.game_mgr and eff_gid != "default":
+            auto_sw = self.game_mgr.get_vr_preset_auto_switch(eff_gid)
+        elif hasattr(self, "game_mgr") and self.game_mgr:
+            active_g = self.game_mgr.data.get("active_profile") or ""
+            if active_g:
+                auto_sw = self.game_mgr.get_vr_preset_auto_switch(active_g)
+        res["vr_preset_auto_switch"] = auto_sw
+        res["has_auto_switch_triggers"] = has_auto
+        return res
+
+    def apply_vr_preset(self, preset_name: str, game_id: Optional[str] = None) -> dict:
+        """Applies a named VR HUD preset (and optional HUD mode) and notifies UI."""
+        gid = self._resolve_vr_game_id(game_id)
+        seed_presets, _ = self._get_seed_presets_for_game(gid)
+        hud_b = getattr(self, "_hud_bridge", None)
+        if hud_b is None or not hasattr(hud_b, "apply_vr_preset"):
+            return {"success": False, "error": "HUD bridge not initialized"}
+        try:
+            res = hud_b.apply_vr_preset(preset_name, game_id=gid, seed_presets=seed_presets)
+        except TypeError:
+            res = hud_b.apply_vr_preset(preset_name, game_id=gid)
+        if res.get("success"):
+            target_mode = res.get("hud_mode")
+            if target_mode in ("mini", "normal", "max") and getattr(self, "_current_hud_mode", "normal") != target_mode:
+                try:
+                    self.set_hud_mode(target_mode)
+                except Exception:
+                    pass
+            self._on_engine_event("vr_settings_updated", self._build_vr_settings_event_payload())
+        return res
+
+    def save_vr_preset(self, preset_name: str, game_id: Optional[str] = None) -> dict:
+        """Saves current VR HUD placement & opacity as a named preset."""
+        gid = self._resolve_vr_game_id(game_id)
+        seed_presets, _ = self._get_seed_presets_for_game(gid)
+        hud_b = getattr(self, "_hud_bridge", None)
+        if hud_b is None or not hasattr(hud_b, "save_vr_preset"):
+            return {"success": False, "error": "HUD bridge not initialized"}
+        try:
+            res = hud_b.save_vr_preset(preset_name, game_id=gid, seed_presets=seed_presets)
+        except TypeError:
+            res = hud_b.save_vr_preset(preset_name, game_id=gid)
+        if res.get("success"):
+            self._on_engine_event("vr_settings_updated", self._build_vr_settings_event_payload())
+        return res
+
+    def delete_vr_preset(self, preset_name: str, game_id: Optional[str] = None) -> dict:
+        """Deletes a named VR HUD preset."""
+        gid = self._resolve_vr_game_id(game_id)
+        seed_presets, _ = self._get_seed_presets_for_game(gid)
+        hud_b = getattr(self, "_hud_bridge", None)
+        if hud_b is None or not hasattr(hud_b, "delete_vr_preset"):
+            return {"success": False, "error": "HUD bridge not initialized"}
+        try:
+            res = hud_b.delete_vr_preset(preset_name, game_id=gid, seed_presets=seed_presets)
+        except TypeError:
+            res = hud_b.delete_vr_preset(preset_name, game_id=gid)
+        if res.get("success"):
+            self._on_engine_event("vr_settings_updated", self._build_vr_settings_event_payload())
+        return res
+
+    def get_game_vr_settings(self, game_id: str) -> dict:
+        """Returns per-game VR HUD override state, module presets, auto-switch eligibility, and offsets."""
+        gid = str(game_id or "").strip()
+        if not gid:
+            return {"success": False, "error": "game_id is required."}
+        override_on = (
+            self.game_mgr.get_vr_override_enabled(gid)
+            if (hasattr(self, "game_mgr") and self.game_mgr and hasattr(self.game_mgr, "get_vr_override_enabled"))
+            else False
+        )
+        seed_presets, has_auto = self._get_seed_presets_for_game(gid)
+        auto_sw = (
+            self.game_mgr.get_vr_preset_auto_switch(gid)
+            if (hasattr(self, "game_mgr") and self.game_mgr and hasattr(self.game_mgr, "get_vr_preset_auto_switch"))
+            else False
+        )
+        hud_b = getattr(self, "_hud_bridge", None)
+        if hud_b is not None and hasattr(hud_b, "get_game_vr_profile"):
+            prof_info = hud_b.get_game_vr_profile(gid)
+            presets_info = self.get_vr_presets(game_id=gid)
+            return {
+                "success": True,
+                "game_id": gid,
+                "headset_key": prof_info.get("headset_key", "default_hmd"),
+                "headset_name": prof_info.get("headset_name", "Default HMD"),
+                "override_enabled": override_on,
+                "has_auto_switch_triggers": has_auto,
+                "auto_switch_enabled": auto_sw,
+                "active_preset": presets_info.get("active_preset", ""),
+                "presets": presets_info.get("presets", {}),
+                "settings": prof_info.get("settings", {}),
+            }
+
+        # Fallback when _hud_bridge is not yet initialized
+        from ui.vr_overlay_manager import DEFAULT_VR_SETTINGS
+        ui_cfg = (self.get_raw_config() or {}).get("ui", {}) or {}
+        profiles = ui_cfg.get("vr_profiles") or {}
+        hk_map = profiles.get("default_hmd") if isinstance(profiles, dict) else {}
+        saved = (hk_map.get(gid) or hk_map.get("default")) if isinstance(hk_map, dict) else None
+        settings = dict(saved) if isinstance(saved, dict) else {
+            "vr_enabled": bool(ui_cfg.get("vr_hud_enabled", True)),
+            "vr_anchor": ui_cfg.get("vr_hud_anchor", DEFAULT_VR_SETTINGS["vr_anchor"]),
+            "vr_x": ui_cfg.get("vr_hud_offset_x", DEFAULT_VR_SETTINGS["vr_x"]),
+            "vr_y": ui_cfg.get("vr_hud_offset_y", DEFAULT_VR_SETTINGS["vr_y"]),
+            "vr_depth": ui_cfg.get("vr_hud_depth", DEFAULT_VR_SETTINGS["vr_depth"]),
+            "vr_scale": ui_cfg.get("vr_hud_scale", DEFAULT_VR_SETTINGS["vr_scale"]),
+            "vr_opacity": ui_cfg.get("vr_opacity", DEFAULT_VR_SETTINGS["vr_opacity"]),
+            "vr_curvature": ui_cfg.get("vr_hud_curvature", DEFAULT_VR_SETTINGS["vr_curvature"]),
+            "vr_yaw": ui_cfg.get("vr_hud_yaw", DEFAULT_VR_SETTINGS["vr_yaw"]),
+            "vr_pitch": ui_cfg.get("vr_hud_pitch", DEFAULT_VR_SETTINGS["vr_pitch"]),
+            "vr_roll": ui_cfg.get("vr_hud_roll", DEFAULT_VR_SETTINGS["vr_roll"]),
+            "vr_wrist_auto_hide": bool(ui_cfg.get("vr_wrist_auto_hide", True)),
+            "vr_wrist_smoothing": ui_cfg.get("vr_wrist_smoothing", DEFAULT_VR_SETTINGS["vr_wrist_smoothing"]),
+            "vr_hmd_smoothing": ui_cfg.get("vr_hmd_smoothing", DEFAULT_VR_SETTINGS["vr_hmd_smoothing"]),
+        }
+        return {
+            "success": True,
+            "game_id": gid,
+            "headset_key": "default_hmd",
+            "headset_name": "Default HMD",
+            "override_enabled": override_on,
+            "has_auto_switch_triggers": has_auto,
+            "auto_switch_enabled": auto_sw,
+            "active_preset": "",
+            "presets": dict(seed_presets or {}),
+            "settings": settings,
+        }
+
+    def set_game_vr_override(self, game_id: str, enabled: bool) -> dict:
+        """Enables or disables per-game VR override and updates active context if running."""
+        gid = str(game_id or "").strip()
+        if not gid or not hasattr(self, "game_mgr") or not self.game_mgr:
+            return {"success": False, "error": "GameManager not initialized or missing game_id."}
+        res = self.game_mgr.set_vr_override_enabled(gid, bool(enabled))
+        if not res.get("success"):
+            return res
+        hud_b = getattr(self, "_hud_bridge", None)
+        is_active = bool(
+            getattr(self.game_mgr, "game_mode_enabled", False)
+            and self.game_mgr.data.get("active_profile") == gid
+        )
+        if hud_b is not None and hasattr(hud_b, "set_vr_context") and is_active:
+            try:
+                hud_b.set_vr_context(game_id=(gid if bool(enabled) else "default"))
+            except Exception:
+                pass
+        return self.get_game_vr_settings(gid)
+
+    def update_game_vr_settings(self, game_id: str, settings: Optional[dict] = None) -> dict:
+        """Saves per-game VR HUD offsets/anchor/opacity for `game_id`."""
+        gid = str(game_id or "").strip()
+        if not gid:
+            return {"success": False, "error": "game_id is required."}
+        payload = settings if isinstance(settings, dict) else {}
+        hud_b = getattr(self, "_hud_bridge", None)
+        if hud_b is not None and hasattr(hud_b, "save_game_vr_profile"):
+            res = hud_b.save_game_vr_profile(gid, payload)
+            return {"success": bool(res.get("success", True)), **res}
+        with self._config_lock:
+            ui_cfg = self._config.setdefault("ui", {})
+            profiles = ui_cfg.setdefault("vr_profiles", {})
+            hk_map = profiles.setdefault("default_hmd", {})
+            hk_map[gid] = dict(payload)
+            if getattr(self, "_config_path", None):
+                save_config_atomic(self._config, self._config_path)
+        return {"success": True, "game_id": gid, "settings": dict(payload)}
+
+    def reset_game_vr_settings(self, game_id: str) -> dict:
+        """Resets `game_id`'s custom VR HUD override back to Global VR Defaults."""
+        gid = str(game_id or "").strip()
+        if not gid:
+            return {"success": False, "error": "game_id is required."}
+        hud_b = getattr(self, "_hud_bridge", None)
+        if hud_b is not None and hasattr(hud_b, "reset_game_vr_profile"):
+            hud_b.reset_game_vr_profile(gid)
+        else:
+            with self._config_lock:
+                profiles = (self._config.get("ui") or {}).get("vr_profiles") or {}
+                for hk_map in profiles.values():
+                    if isinstance(hk_map, dict):
+                        hk_map.pop(gid, None)
+                if getattr(self, "_config_path", None):
+                    save_config_atomic(self._config, self._config_path)
+        return self.get_game_vr_settings(gid)
+
+    def set_vr_preset_auto_switch(self, enabled: bool, game_id: Optional[str] = None) -> dict:
+        """Toggles telemetry-driven VR HUD preset auto-switching for the active/specified game."""
+        if not hasattr(self, "game_mgr") or not self.game_mgr:
+            return {"success": False, "error": "GameManager not initialized"}
+        gid = game_id or self.game_mgr.data.get("active_profile") or ""
+        if not gid:
+            return {"success": False, "error": "Select or launch a game profile first."}
+        res = self.game_mgr.set_vr_preset_auto_switch(gid, bool(enabled))
+        if res.get("success"):
+            self._on_engine_event("vr_settings_updated", self._build_vr_settings_event_payload())
+        return res
+
+    def handle_vr_hud_command(self, cmd: dict) -> dict:
+        """Executes a parsed voice VR HUD command (nudge, reset, recenter, preset)."""
+        if not isinstance(cmd, dict):
+            return {"success": False, "error": "Invalid VR HUD command."}
+        action = str(cmd.get("action") or "").strip().lower()
+        if action == "reset":
+            res = self.reset_vr_settings()
+            res["spoken_ack"] = cmd.get("spoken_ack", "VR HUD reset to defaults.")
+            res["ui_message"] = cmd.get("ui_message", "VR HUD reset to default position.")
+            return res
+        if action == "recenter":
+            res = self.recenter_vr_hud()
+            res["spoken_ack"] = cmd.get("spoken_ack", "VR HUD recentered.")
+            res["ui_message"] = cmd.get("ui_message", "VR HUD recentered to your gaze.")
+            return res
+        if action == "preset":
+            pname = str(cmd.get("preset_name") or "").strip()
+            res = self.apply_vr_preset(pname, game_id=cmd.get("game_id"))
+            if res.get("success"):
+                res["spoken_ack"] = f"Switched VR HUD to {res.get('preset_name', pname)} preset."
+                res["ui_message"] = f"VR HUD preset: {res.get('preset_name', pname)}"
+            return res
+        if action == "nudge":
+            res = self.nudge_vr_hud(cmd.get("deltas") or {})
+            res["spoken_ack"] = cmd.get("spoken_ack", "VR HUD adjusted.")
+            res["ui_message"] = cmd.get("ui_message", "VR HUD adjusted.")
+            return res
+        return {"success": False, "error": f"Unknown VR HUD action: {action}"}
+
+    def handle_vr_hud_tool(self, action: str = "nudge", **kwargs) -> dict:
+        """Adapter for the `adjust_vr_hud` LLM tool."""
+        act = str(action or "nudge").strip().lower()
+        if act in ("reset", "recenter"):
+            res = self.handle_vr_hud_command({"action": act})
+        elif act == "preset":
+            res = self.handle_vr_hud_command({"action": "preset", "preset_name": kwargs.get("preset_name", "")})
+        else:
+            res = self.handle_vr_hud_command({"action": "nudge", "deltas": kwargs})
+        return {"status": "success" if res.get("success") else "error", **res}
 
     def _apply_game_hud_preference(
         self,
@@ -7558,6 +7894,85 @@ class GuiBridge:
         """Disconnects and revokes stored OAuth tokens for the specified provider."""
 
         return self._oauth_mgr.disconnect_provider(str(provider))
+
+    # =========================================================================
+    # Cross-Device Sync (Google Drive) RPC
+    # =========================================================================
+
+    def _get_sync_service(self):
+        if getattr(self, "_sync_service", None) is None:
+            from core.sync_service import DriveSyncService
+
+            def _save_synced_cfg(new_cfg: dict) -> None:
+                with self._config_lock:
+                    self._config = sync_config_schema(new_cfg)
+                    if getattr(self, "_config_path", None):
+                        save_config_atomic(self._config, self._config_path)
+
+            def _on_pulled() -> None:
+                with self._config_lock:
+                    self._config = self._load_config()
+                if hasattr(self, "game_mgr") and self.game_mgr and hasattr(self.game_mgr, "_load_profiles"):
+                    try:
+                        self.game_mgr.data = self.game_mgr._load_profiles()
+                    except Exception:
+                        pass
+                self._on_engine_event("config_updated", mask_sensitive_config(self.get_raw_config()))
+                self._on_engine_event("drive_sync_status", self.get_drive_sync_status())
+
+            self._sync_service = DriveSyncService(
+                oauth_manager=self._oauth_mgr,
+                config_getter=self.get_raw_config,
+                config_saver=_save_synced_cfg,
+                config_path=getattr(self, "_config_path", None),
+                on_state_pulled=_on_pulled,
+            )
+        return self._sync_service
+
+    def get_drive_sync_status(self) -> dict:
+        """Returns Google Drive cross-device sync status, device badge, and conflict details."""
+        try:
+            return self._get_sync_service().get_status()
+        except Exception as e:
+            return {"success": False, "state": "error", "error": str(e)}
+
+    def set_drive_sync_enabled(
+        self,
+        enabled: bool,
+        auto_sync_on_startup: bool = True,
+        auto_sync_on_shutdown: Optional[bool] = None,
+    ) -> dict:
+        """Enables or disables Cross-Device Sync and updates startup/shutdown auto-sync flags."""
+        try:
+            st = self._get_sync_service().set_enabled(
+                enabled=bool(enabled),
+                auto_sync_on_startup=bool(auto_sync_on_startup),
+                auto_sync_on_shutdown=(
+                    bool(auto_sync_on_startup) if auto_sync_on_shutdown is None else bool(auto_sync_on_shutdown)
+                ),
+            )
+            self._on_engine_event("drive_sync_status", st)
+            return st
+        except Exception as e:
+            return {"success": False, "state": "error", "error": str(e)}
+
+    def trigger_drive_sync_now(self) -> dict:
+        """Runs an immediate conflict-safe incremental sync with Google Drive."""
+        try:
+            res = self._get_sync_service().sync_now()
+            self._on_engine_event("drive_sync_status", self.get_drive_sync_status())
+            return res
+        except Exception as e:
+            return {"success": False, "state": "error", "error": str(e)}
+
+    def resolve_drive_sync_conflict(self, resolution: str) -> dict:
+        """Resolves a pending sync conflict using `'keep_local'` or `'keep_cloud'`."""
+        try:
+            res = self._get_sync_service().resolve_conflict(str(resolution or ""))
+            self._on_engine_event("drive_sync_status", self.get_drive_sync_status())
+            return res
+        except Exception as e:
+            return {"success": False, "state": "error", "error": str(e)}
 
 
 

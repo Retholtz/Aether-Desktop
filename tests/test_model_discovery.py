@@ -15,7 +15,6 @@ from core.model_discovery import (
     DEFAULT_FALLBACK_MODELS,
     DEFAULT_CATEGORIZED_MODELS,
 )
-from core.gui_bridge import GuiBridge
 from core.config_manager import sync_config_schema, save_config, load_config
 
 
@@ -204,41 +203,6 @@ class TestModelDiscovery(unittest.TestCase):
 
         models = fetch_available_gemini_models(mock_client)
         self.assertEqual(models, DEFAULT_CATEGORIZED_MODELS)
-
-    def test_gui_bridge_model_discovery_methods(self):
-        mock_bridge = MagicMock(spec=GuiBridge)
-        mock_bridge.engine = MagicMock()
-        mock_bridge.get_discovered_models = GuiBridge.get_discovered_models.__get__(mock_bridge)
-        mock_bridge.refresh_discovered_models = GuiBridge.refresh_discovered_models.__get__(mock_bridge)
-
-        # 1. get_discovered_models without cache returns categorized fallback
-        res = mock_bridge.get_discovered_models()
-        self.assertEqual(res, DEFAULT_CATEGORIZED_MODELS)
-        self.assertIn("chat_models", res)
-        self.assertIn("tts_models", res)
-        self.assertIn("stt_models", res)
-
-        # 2. refresh_discovered_models when engine has no client
-        mock_bridge.engine.client = None
-        refresh_res = mock_bridge.refresh_discovered_models()
-        self.assertFalse(refresh_res["success"])
-        self.assertIn("API client not initialized", refresh_res["error"])
-
-        # 3. refresh_discovered_models with active mock client
-        mock_client = MagicMock()
-        m = MagicMock()
-        m.name = "models/gemini-mock-3.9"
-        m.display_name = "Gemini Mock 3.9"
-        m.supported_generation_methods = ["generateContent"]
-        mock_client.models.list.return_value = [m]
-
-        mock_bridge.engine.client = mock_client
-        refresh_res = mock_bridge.refresh_discovered_models()
-        self.assertTrue(refresh_res["success"])
-        self.assertIn("categorized_models", refresh_res)
-        self.assertIn("models", refresh_res)
-        self.assertEqual(len(refresh_res["models"]), 1)
-        self.assertEqual(refresh_res["models"][0]["id"], "gemini-mock-3.9")
 
     def test_config_manager_primary_and_heavy_model_schema_sync(self):
         schema = sync_config_schema({

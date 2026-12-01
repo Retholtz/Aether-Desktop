@@ -824,6 +824,61 @@ class HUDBridge:
             caption_lines=list(self._vr_hud_captions),
         )
 
+    def _persist_vr_manager_state(self, payload: dict) -> None:
+        """Persists VROverlayManager per-headset/per-game profiles, presets, and active snapshot to config."""
+        if not isinstance(payload, dict) or not getattr(self, "_bridge", None):
+            return
+        try:
+            from core.config_manager import save_config_atomic
+            lock = getattr(self._bridge, "_config_lock", None)
+            cfg = getattr(self._bridge, "_config", None)
+            cfg_path = getattr(self._bridge, "_config_path", None)
+            if not isinstance(cfg, dict):
+                return
+
+            def _apply():
+                ui_cfg = cfg.setdefault("ui", {})
+                if isinstance(payload.get("vr_profiles"), dict):
+                    ui_cfg["vr_profiles"] = payload["vr_profiles"]
+                if isinstance(payload.get("vr_presets"), dict):
+                    ui_cfg["vr_presets"] = payload["vr_presets"]
+                snap = payload.get("snapshot")
+                if isinstance(snap, dict):
+                    for sk, uk in (
+                        ("vr_enabled", "vr_hud_enabled"),
+                        ("vr_anchor", "vr_hud_anchor"),
+                        ("vr_x", "vr_hud_offset_x"),
+                        ("vr_y", "vr_hud_offset_y"),
+                        ("vr_depth", "vr_hud_depth"),
+                        ("vr_scale", "vr_hud_scale"),
+                        ("vr_opacity", "vr_opacity"),
+                        ("vr_curvature", "vr_hud_curvature"),
+                        ("vr_yaw", "vr_hud_yaw"),
+                        ("vr_pitch", "vr_hud_pitch"),
+                        ("vr_roll", "vr_hud_roll"),
+                        ("vr_wrist_auto_hide", "vr_wrist_auto_hide"),
+                        ("vr_wrist_smoothing", "vr_wrist_smoothing"),
+                        ("vr_hmd_smoothing", "vr_hmd_smoothing"),
+                    ):
+                        if sk in snap:
+                            ui_cfg[uk] = snap[sk]
+                    ui_cfg["vr_dot_enabled"] = bool(snap.get("vr_enabled", True))
+                    ui_cfg["vr_dot_anchor"] = snap.get("vr_anchor", ui_cfg.get("vr_dot_anchor", "cockpit"))
+                    ui_cfg["vr_dot_x"] = snap.get("vr_x", ui_cfg.get("vr_dot_x", 0.0))
+                    ui_cfg["vr_dot_y"] = snap.get("vr_y", ui_cfg.get("vr_dot_y", -0.12))
+                    ui_cfg["vr_dot_depth"] = snap.get("vr_depth", ui_cfg.get("vr_dot_depth", 1.25))
+                    ui_cfg["vr_dot_scale"] = snap.get("vr_scale", ui_cfg.get("vr_dot_scale", 1.0))
+                if cfg_path:
+                    save_config_atomic(cfg, cfg_path)
+
+            if lock is not None:
+                with lock:
+                    _apply()
+            else:
+                _apply()
+        except Exception:
+            pass
+
     def _get_vr_manager(self):
         """Lazily creates the unified VR Overlay Manager (Dot + Mini/Normal/Max HUD)."""
         if self._vr_manager is None:
@@ -832,6 +887,9 @@ class HUDBridge:
             mgr = VROverlayManager(
                 hud_capture_fn=self._capture_vr_hud_frame,
                 vr_runtime=ui_cfg.get("vr_runtime", "auto"),
+                vr_profiles=ui_cfg.get("vr_profiles"),
+                vr_presets=ui_cfg.get("vr_presets"),
+                on_persist=self._persist_vr_manager_state,
             )
             mgr.configure_dot(
                 enabled=bool(ui_cfg.get("vr_dot_enabled", True)),
@@ -843,6 +901,7 @@ class HUDBridge:
                 offset_y=ui_cfg.get("vr_dot_y", 0.18),
                 depth_m=ui_cfg.get("vr_dot_depth", 1.20),
                 scale=ui_cfg.get("vr_dot_scale", 1.00),
+                opacity=ui_cfg.get("vr_opacity", 0.95),
                 colors=ui_cfg.get("hud_colors"),
             )
             mgr.configure_hud(
@@ -857,6 +916,7 @@ class HUDBridge:
                 yaw_deg=ui_cfg.get("vr_hud_yaw", 0.0),
                 pitch_deg=ui_cfg.get("vr_hud_pitch", 0.0),
                 roll_deg=ui_cfg.get("vr_hud_roll", 0.0),
+                opacity=ui_cfg.get("vr_opacity", 0.95),
                 wrist_auto_hide=bool(ui_cfg.get("vr_wrist_auto_hide", True)),
                 wrist_smoothing=ui_cfg.get("vr_wrist_smoothing", 0.60),
                 hmd_smoothing=ui_cfg.get("vr_hmd_smoothing", 0.60),
@@ -864,6 +924,65 @@ class HUDBridge:
             mgr.set_dot_state(self._dot_state)
             self._vr_manager = mgr
         return self._vr_manager
+
+    def is_vr_active(self) -> bool:
+        """Returns True if a VR runtime/overlay session is currently active."""
+        if self._vr_manager is None:
+            return False
+        try:
+            st = self._vr_manager.get_status()
+            return bool(st.get("connected") or st.get("hmd_present") or st.get("hud_visible") or st.get("visible"))
+        except Exception:
+            return False
+
+    def nudge_vr_hud(self, **deltas) -> dict:
+        mgr = self._get_vr_manager()
+        return mgr.nudge_vr_hud(**deltas)
+
+    def set_vr_context(self, game_id: Optional[str] = None, headset_name: Optional[str] = None) -> dict:
+        mgr = self._get_vr_manager()
+        return mgr.set_active_context(headset_name=headset_name, game_id=game_id)
+
+    def get_vr_presets(self, game_id: Optional[str] = None, seed_presets: Optional[dict] = None) -> dict:
+        mgr = self._get_vr_manager()
+        st = mgr.get_status()
+        return {
+            "success": True,
+            "presets": mgr.list_presets(game_id=game_id, seed_presets=seed_presets),
+            "active_preset": st.get("active_preset", ""),
+            "headset_key": st.get("headset_key", "default_hmd"),
+            "headset_name": st.get("headset_name", "Default HMD"),
+            "game_id": game_id or st.get("game_id", "default"),
+        }
+
+    def apply_vr_preset(self, preset_name: str, game_id: Optional[str] = None, seed_presets: Optional[dict] = None) -> dict:
+        mgr = self._get_vr_manager()
+        return mgr.apply_preset(preset_name, game_id=game_id, seed_presets=seed_presets)
+
+    def save_vr_preset(self, preset_name: str, game_id: Optional[str] = None, seed_presets: Optional[dict] = None) -> dict:
+        mgr = self._get_vr_manager()
+        return mgr.save_preset(preset_name, game_id=game_id, seed_presets=seed_presets)
+
+    def delete_vr_preset(self, preset_name: str, game_id: Optional[str] = None, seed_presets: Optional[dict] = None) -> dict:
+        mgr = self._get_vr_manager()
+        return mgr.delete_preset(preset_name, game_id=game_id, seed_presets=seed_presets)
+
+    def get_game_vr_profile(self, game_id: str) -> dict:
+        mgr = self._get_vr_manager()
+        st = mgr.get_status()
+        return {
+            "headset_key": st.get("headset_key", "default_hmd"),
+            "headset_name": st.get("headset_name", "Default HMD"),
+            "settings": mgr.get_profile_snapshot(game_id=game_id),
+        }
+
+    def save_game_vr_profile(self, game_id: str, settings: dict) -> dict:
+        mgr = self._get_vr_manager()
+        return mgr.save_profile_for_context(game_id=game_id, settings=settings)
+
+    def reset_game_vr_profile(self, game_id: str) -> dict:
+        mgr = self._get_vr_manager()
+        return mgr.reset_profile_for_context(game_id=game_id)
 
     def get_vr_status(self) -> dict:
         """Returns VR backend availability, HMD presence, and Dot/HUD overlay states."""
@@ -897,6 +1016,7 @@ class HUDBridge:
         vr_hud_yaw: Optional[float] = None,
         vr_hud_pitch: Optional[float] = None,
         vr_hud_roll: Optional[float] = None,
+        vr_opacity: Optional[float] = None,
         vr_wrist_auto_hide: Optional[bool] = None,
         vr_wrist_smoothing: Optional[float] = None,
         vr_hmd_smoothing: Optional[float] = None,
@@ -921,6 +1041,7 @@ class HUDBridge:
                 yaw_deg=vr_hud_yaw if vr_hud_yaw is not None else ui_cfg.get("vr_hud_yaw", 0.0),
                 pitch_deg=vr_hud_pitch if vr_hud_pitch is not None else ui_cfg.get("vr_hud_pitch", 0.0),
                 roll_deg=vr_hud_roll if vr_hud_roll is not None else ui_cfg.get("vr_hud_roll", 0.0),
+                opacity=vr_opacity if vr_opacity is not None else ui_cfg.get("vr_opacity", 0.95),
                 wrist_auto_hide=bool(vr_wrist_auto_hide if vr_wrist_auto_hide is not None else ui_cfg.get("vr_wrist_auto_hide", True)),
                 wrist_smoothing=vr_wrist_smoothing if vr_wrist_smoothing is not None else ui_cfg.get("vr_wrist_smoothing", 0.60),
                 hmd_smoothing=vr_hmd_smoothing if vr_hmd_smoothing is not None else ui_cfg.get("vr_hmd_smoothing", 0.60),

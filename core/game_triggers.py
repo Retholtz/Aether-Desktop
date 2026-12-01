@@ -14,7 +14,7 @@ import random
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.logger import get_logger
 
@@ -159,9 +159,20 @@ class GameTriggerEngine:
     Executes declarative `When / If -> Then` automation rules sequentially in a worker thread.
     """
 
-    def __init__(self, game_manager: Any, engine: Any = None):
+    def __init__(
+        self,
+        game_manager: Any,
+        engine: Any = None,
+        vr_preset_callback: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+        vr_preset_debounce_sec: float = 3.0,
+        clock: Optional[Callable[[], float]] = None,
+    ):
         self.game_manager = game_manager
         self.engine = engine
+        self.vr_preset_callback = vr_preset_callback
+        self._vr_preset_debounce_sec = max(0.0, float(vr_preset_debounce_sec))
+        self._clock = clock or time.monotonic
+        self._vr_preset_last: Dict[str, Tuple[str, float]] = {}
         self._queue: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
         self._cooldowns: Dict[str, float] = {}
         self._lock = threading.Lock()
@@ -321,7 +332,7 @@ class GameTriggerEngine:
             if (self.game_manager and hasattr(self.game_manager, "get_input_mode"))
             else "autonomous"
         )
-        if input_mode == "spotter_only" and action_type != "speak":
+        if input_mode == "spotter_only" and action_type not in ("speak", "vr_hud_preset"):
             return {
                 "status": "blocked_by_spotter_only",
                 "rule": rule_name,
@@ -632,6 +643,61 @@ class GameTriggerEngine:
                 return {"status": "executed" if sent else "queued", "rule": rule_name, "message": callout, "best_trade": best}
             except Exception as e:
                 return {"status": "error", "rule": rule_name, "message": f"Trade check failed: {e}"}
+
+        # 7. Telemetry-driven VR HUD Preset Switch (with 3s debounce + per-game opt-in)
+        if action_type == "vr_hud_preset":
+            preset_name = str(rule.get("preset_name") or rule.get("action_value") or "").strip()
+            if not preset_name:
+                return {"status": "error", "rule": rule_name, "message": "No VR HUD preset_name configured."}
+            auto_enabled = True
+            if not is_test and self.game_manager and hasattr(self.game_manager, "get_vr_preset_auto_switch"):
+                auto_enabled = bool(self.game_manager.get_vr_preset_auto_switch(game_id))
+            if not auto_enabled:
+                return {
+                    "status": "skipped_auto_switch_disabled",
+                    "rule": rule_name,
+                    "message": f"VR HUD preset auto-switch disabled for '{game_id}'.",
+                }
+            now_t = float(self._clock())
+            target_low = preset_name.lower()
+            with self._lock:
+                prev = self._vr_preset_last.get(game_id)
+                if prev is not None:
+                    prev_name, prev_ts = prev
+                    if prev_name == target_low:
+                        return {
+                            "status": "unchanged",
+                            "rule": rule_name,
+                            "preset_name": preset_name,
+                        }
+                    if not is_test and (now_t - prev_ts) < self._vr_preset_debounce_sec:
+                        return {
+                            "status": "debounced",
+                            "rule": rule_name,
+                            "preset_name": preset_name,
+                            "message": f"VR HUD preset switch to '{preset_name}' debounced.",
+                        }
+                self._vr_preset_last[game_id] = (target_low, now_t)
+
+            cb = self.vr_preset_callback
+            if callable(cb):
+                res = cb(game_id, preset_name) or {}
+                return {
+                    "status": "executed" if res.get("success", True) else "error",
+                    "rule": rule_name,
+                    "preset_name": preset_name,
+                    "result": res,
+                }
+            handler = getattr(self.engine, "vr_hud_handler", None) if self.engine is not None else None
+            if callable(handler):
+                res = handler({"action": "preset", "preset_name": preset_name, "game_id": game_id}) or {}
+                return {
+                    "status": "executed" if res.get("success", True) else "error",
+                    "rule": rule_name,
+                    "preset_name": preset_name,
+                    "result": res,
+                }
+            return {"status": "error", "rule": rule_name, "message": "VR HUD preset callback unavailable."}
 
         return {"status": "error", "message": f"Unsupported trigger action_type: '{action_type}'."}
 

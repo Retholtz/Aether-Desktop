@@ -788,25 +788,23 @@ async function loadAudioDuckingUI() {
 // Initialization routine inside Settings load:
 async function loadSettingsUI() {
   let config = {};
-  let modelData = null;
   if (typeof window !== "undefined" && window.pywebview && window.pywebview.api) {
     try {
       if (window.pywebview.api.get_config) {
         config = await window.pywebview.api.get_config();
-      }
-      if (window.pywebview.api.get_discovered_models) {
-        modelData = await window.pywebview.api.get_discovered_models();
       }
     } catch (err) {
       console.warn("Could not load settings UI via pywebview api:", err);
     }
   }
   loadStartupSettings(config);
-  updateSettingsModelDropdowns(modelData, config);
+  updateSettingsModelDropdowns({}, config);
   await loadVoicesUI(config);
   await loadOAuthStatusUI();
   await loadAudioDuckingUI();
   await loadCompanionDeckSettings();
+  await loadDriveSyncStatus();
+  await loadVrPresetsUI();
 }
 
 function showOAuthFeedback(msg, isError = false) {
@@ -1906,35 +1904,6 @@ function wireOAuthAccountButtons() {
   }
 }
 
-// Refresh button event listener wiring:
-function wireModelRefreshButton() {
-  const btn = document.getElementById('btn-refresh-models');
-  if (!btn || btn.dataset.wired === "true") return;
-  btn.dataset.wired = "true";
-
-  btn.addEventListener('click', async () => {
-    btn.disabled = true;
-    btn.textContent = 'Syncing endpoints...';
-
-    try {
-      const res = await window.pywebview.api.refresh_discovered_models();
-      if (res && res.success) {
-        const config = await window.pywebview.api.get_config();
-        const catData = res.categorized_models || res.models;
-        updateSettingsModelDropdowns(catData, config);
-        alert('Model categories successfully refreshed.');
-      } else {
-        alert(`Refresh failed: ${res ? res.error : 'Unknown error'}`);
-      }
-    } catch (err) {
-      alert(`Error communicating with backend: ${err}`);
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = '<span class="icon">🔄</span> Refresh Available Models';
-    }
-  });
-}
-
 function wireTtsChangeListener() {
   const ttsEl = document.getElementById('select-tts-endpoint') || 
                 document.getElementById('tts_endpoint') || 
@@ -1951,11 +1920,13 @@ function wireTtsChangeListener() {
 // Attach listener when document is ready
 if (typeof document !== "undefined") {
   const initSettingsOnReady = () => {
+    wireSettingsAccordions();
     wireTierEndpointControls();
-    wireModelRefreshButton();
     wireTtsChangeListener();
     wireOAuthAccountButtons();
     wireCompanionDeckControls();
+    wireDriveSyncControls();
+    wireVrHudControls();
     loadAudioDuckingUI();
   };
 
@@ -1966,8 +1937,11 @@ if (typeof document !== "undefined") {
   }
 
   window.addEventListener("pywebviewready", () => {
+    wireSettingsAccordions();
     wireOAuthAccountButtons();
     wireCompanionDeckControls();
+    wireDriveSyncControls();
+    wireVrHudControls();
     loadSettingsUI();
   });
 }
@@ -2211,11 +2185,464 @@ if (typeof window !== "undefined") {
   window.loadVoicesUI = loadVoicesUI;
   window.loadOAuthStatusUI = loadOAuthStatusUI;
   window.renderOAuthStatus = renderOAuthStatus;
-  window.wireModelRefreshButton = wireModelRefreshButton;
   window.collectSettingsPayload = collectSettingsPayload;
   window.updateCompanionConnectedCount = updateCompanionConnectedCount;
   window.renderCompanionDeckStatus = renderCompanionDeckStatus;
   window.loadCompanionDeckSettings = loadCompanionDeckSettings;
+  window.loadDriveSyncStatus = loadDriveSyncStatus;
+  window.renderDriveSyncStatus = renderDriveSyncStatus;
+  window.loadVrPresetsUI = loadVrPresetsUI;
+  window.renderVrPresetsUI = renderVrPresetsUI;
+  window.applyVrSettingsToSliders = applyVrSettingsToSliders;
+  window.wireSettingsAccordions = wireSettingsAccordions;
+}
+
+// =========================================================================
+// Cross-Device Sync (Google Drive) & VR HUD Presets / Steppers
+// =========================================================================
+
+let _lastDismissedDriveConflictKey = null;
+let _activeDriveConflictKey = null;
+
+function _buildDriveConflictKey(cd) {
+  if (!cd || typeof cd !== 'object') return 'default_conflict';
+  return JSON.stringify({
+    ts: cd.cloud_last_sync_utc || '',
+    dev: cd.cloud_device_id || '',
+    local: Array.isArray(cd.local_changed_bundles) ? cd.local_changed_bundles : [],
+    cloud: Array.isArray(cd.cloud_changed_bundles) ? cd.cloud_changed_bundles : [],
+  });
+}
+
+function _formatBundleList(bundles) {
+  const labels = {
+    'portable_config.json': 'Settings',
+    'user_memory.json': 'Memories',
+    'game_profiles.json': 'Game Profiles',
+    'ttrpg_campaigns.zip': 'TTRPG Campaigns',
+    'custom_modules.zip': 'Custom Modules & Scripts',
+  };
+  if (!Array.isArray(bundles) || bundles.length === 0) return 'portable data';
+  return bundles.map((b) => labels[b] || b).join(', ');
+}
+
+function renderDriveSyncStatus(status) {
+  if (!status || typeof status !== 'object') return;
+  const chkEnabled = document.getElementById('chkDriveSyncEnabled');
+  const chkAuto = document.getElementById('chkDriveSyncAuto');
+  const badge = document.getElementById('driveSyncDeviceBadge');
+  const pill = document.getElementById('driveSyncStatusPill');
+  const lastEl = document.getElementById('driveSyncLastTime');
+  const banner = document.getElementById('driveSyncConflictBanner');
+  const conflictMsg = document.getElementById('driveSyncConflictMessage');
+
+  if (chkEnabled && typeof status.enabled === 'boolean') chkEnabled.checked = status.enabled;
+  if (chkAuto && typeof status.auto_sync_on_startup === 'boolean') chkAuto.checked = status.auto_sync_on_startup;
+  if (badge && status.device_name) badge.textContent = String(status.device_name).toUpperCase();
+
+  const state = String(status.state || 'idle').toLowerCase();
+  if (pill) {
+    pill.textContent = state.toUpperCase();
+    let pillCls = 'pending';
+    if (state === 'idle' && status.connected && status.enabled) pillCls = 'done';
+    else if (state === 'syncing') pillCls = 'in_progress';
+    else if (state === 'conflict' || state === 'error') pillCls = 'failed';
+    pill.className = `step-status-pill ${pillCls}`;
+  }
+
+  if (lastEl) {
+    if (state === 'error' && status.last_error) {
+      lastEl.textContent = `Error: ${status.last_error}`;
+    } else if (!status.connected) {
+      lastEl.textContent = 'Google account not signed in';
+    } else if (status.last_sync_utc) {
+      lastEl.textContent = `Last synced: ${status.last_sync_utc}`;
+    } else {
+      lastEl.textContent = 'Never synced';
+    }
+  }
+
+  if (banner) {
+    if (state === 'conflict') {
+      banner.style.display = 'block';
+      if (conflictMsg && status.conflict_details) {
+        const cd = status.conflict_details;
+        const remoteName = cd.cloud_device_name || 'Remote Device';
+        const remoteTs = cd.cloud_last_sync_utc || 'unknown time';
+        conflictMsg.textContent = `Both "${cd.local_device_name || 'this device'}" and "${remoteName}" (${remoteTs}) modified portable data since last sync. Choose which copy to keep:`;
+      }
+    } else {
+      banner.style.display = 'none';
+    }
+  }
+
+  const conflictModal = document.getElementById('modal-drive-sync-conflict');
+  const modalMsg = document.getElementById('driveSyncConflictModalMsg');
+  if (conflictModal) {
+    if (state === 'conflict') {
+      const cd = status.conflict_details || {};
+      const conflictKey = _buildDriveConflictKey(cd);
+      _activeDriveConflictKey = conflictKey;
+      if (modalMsg) {
+        const localName = cd.local_device_name || status.device_name || 'This Device';
+        const remoteName = cd.cloud_device_name || 'Remote Device';
+        const remoteTs = cd.cloud_last_sync_utc || 'unknown time';
+        const localChanged = _formatBundleList(cd.local_changed_bundles);
+        const cloudChanged = _formatBundleList(cd.cloud_changed_bundles);
+        modalMsg.textContent = `Both "${localName}" (modified: ${localChanged}) and "${remoteName}" at ${remoteTs} (modified: ${cloudChanged}) have unsynced changes. Which copy would you like to keep?`;
+      }
+      if (_lastDismissedDriveConflictKey !== conflictKey) {
+        conflictModal.classList.remove('hidden');
+      }
+    } else {
+      _activeDriveConflictKey = null;
+      _lastDismissedDriveConflictKey = null;
+      conflictModal.classList.add('hidden');
+    }
+  }
+}
+
+async function loadDriveSyncStatus() {
+  if (!window.pywebview?.api?.get_drive_sync_status) return;
+  try {
+    const st = await window.pywebview.api.get_drive_sync_status();
+    renderDriveSyncStatus(st);
+  } catch (e) {
+    console.warn('Could not load Drive sync status:', e);
+  }
+}
+
+function wireDriveSyncControls() {
+  const chkEnabled = document.getElementById('chkDriveSyncEnabled');
+  const chkAuto = document.getElementById('chkDriveSyncAuto');
+  const btnNow = document.getElementById('btnDriveSyncNow');
+  const btnLocal = document.getElementById('btnDriveSyncKeepLocal');
+  const btnCloud = document.getElementById('btnDriveSyncKeepCloud');
+  const conflictModal = document.getElementById('modal-drive-sync-conflict');
+  const btnModalClose = document.getElementById('btnCloseDriveSyncConflictModal');
+  const btnModalLater = document.getElementById('btnDriveSyncModalLater');
+  const btnModalLocal = document.getElementById('btnDriveSyncModalKeepLocal');
+  const btnModalCloud = document.getElementById('btnDriveSyncModalKeepCloud');
+
+  const resolveConflict = async (choice) => {
+    if (!window.pywebview?.api?.resolve_drive_sync_conflict) return;
+    [btnLocal, btnCloud, btnModalLocal, btnModalCloud].forEach((b) => { if (b) b.disabled = true; });
+    try {
+      await window.pywebview.api.resolve_drive_sync_conflict(choice);
+      if (conflictModal) conflictModal.classList.add('hidden');
+      _lastDismissedDriveConflictKey = null;
+      _activeDriveConflictKey = null;
+      await loadDriveSyncStatus();
+      if (choice === 'keep_cloud' && window.aetherApp && typeof window.aetherApp.loadSettings === 'function') {
+        window.aetherApp.loadSettings();
+      }
+    } finally {
+      [btnLocal, btnCloud, btnModalLocal, btnModalCloud].forEach((b) => { if (b) b.disabled = false; });
+    }
+  };
+
+  const dismissModal = () => {
+    if (_activeDriveConflictKey) {
+      _lastDismissedDriveConflictKey = _activeDriveConflictKey;
+    }
+    if (conflictModal) conflictModal.classList.add('hidden');
+  };
+
+  const pushEnabled = async () => {
+    if (!window.pywebview?.api?.set_drive_sync_enabled) return;
+    const enabled = Boolean(chkEnabled?.checked);
+    const autoSync = chkAuto ? Boolean(chkAuto.checked) : true;
+    const st = await window.pywebview.api.set_drive_sync_enabled(enabled, autoSync);
+    renderDriveSyncStatus(st);
+  };
+
+  if (chkEnabled && !chkEnabled.dataset.wiredSync) {
+    chkEnabled.dataset.wiredSync = '1';
+    chkEnabled.addEventListener('change', pushEnabled);
+  }
+  if (chkAuto && !chkAuto.dataset.wiredSync) {
+    chkAuto.dataset.wiredSync = '1';
+    chkAuto.addEventListener('change', pushEnabled);
+  }
+  if (btnNow && !btnNow.dataset.wiredSync) {
+    btnNow.dataset.wiredSync = '1';
+    btnNow.addEventListener('click', async () => {
+      if (!window.pywebview?.api?.trigger_drive_sync_now) return;
+      _lastDismissedDriveConflictKey = null;
+      btnNow.disabled = true;
+      btnNow.textContent = 'Syncing...';
+      try {
+        await window.pywebview.api.trigger_drive_sync_now();
+        await loadDriveSyncStatus();
+      } finally {
+        btnNow.disabled = false;
+        btnNow.textContent = '🔄 Sync Now';
+      }
+    });
+  }
+  if (btnLocal && !btnLocal.dataset.wiredSync) {
+    btnLocal.dataset.wiredSync = '1';
+    btnLocal.addEventListener('click', () => resolveConflict('keep_local'));
+  }
+  if (btnCloud && !btnCloud.dataset.wiredSync) {
+    btnCloud.dataset.wiredSync = '1';
+    btnCloud.addEventListener('click', () => resolveConflict('keep_cloud'));
+  }
+  if (btnModalClose && !btnModalClose.dataset.wiredSync) {
+    btnModalClose.dataset.wiredSync = '1';
+    btnModalClose.addEventListener('click', dismissModal);
+  }
+  if (btnModalLater && !btnModalLater.dataset.wiredSync) {
+    btnModalLater.dataset.wiredSync = '1';
+    btnModalLater.addEventListener('click', dismissModal);
+  }
+  if (btnModalLocal && !btnModalLocal.dataset.wiredSync) {
+    btnModalLocal.dataset.wiredSync = '1';
+    btnModalLocal.addEventListener('click', () => resolveConflict('keep_local'));
+  }
+  if (btnModalCloud && !btnModalCloud.dataset.wiredSync) {
+    btnModalCloud.dataset.wiredSync = '1';
+    btnModalCloud.addEventListener('click', () => resolveConflict('keep_cloud'));
+  }
+}
+
+function renderVrPresetsUI(data) {
+  if (!data || typeof data !== 'object') return;
+  const badge = document.getElementById('vrProfileBadge');
+  if (badge) {
+    const hn = data.headset_name || 'Default HMD';
+    const gid = data.game_id || 'default';
+    badge.textContent = `Headset: ${hn} • Profile: ${gid}`;
+  }
+  const sel = document.getElementById('vrPresetSelect');
+  if (sel && data.presets && typeof data.presets === 'object') {
+    const names = Object.keys(data.presets);
+    if (names.length > 0) {
+      const prev = data.active_preset || sel.value;
+      sel.innerHTML = '';
+      names.forEach((n) => {
+        const opt = document.createElement('option');
+        opt.value = n;
+        opt.textContent = n;
+        sel.appendChild(opt);
+      });
+      if (prev && names.includes(prev)) sel.value = prev;
+    }
+  }
+  const chkAuto = document.getElementById('chkVrPresetAutoSwitch');
+  if (chkAuto && typeof data.vr_preset_auto_switch === 'boolean') {
+    chkAuto.checked = data.vr_preset_auto_switch;
+  }
+}
+
+function applyVrSettingsToSliders(data) {
+  if (!data || typeof data !== 'object') return;
+  renderVrPresetsUI(data);
+  const fmtSignedM = (v) => `${v > 0 ? '+' : ''}${Number(v).toFixed(2)} m`;
+  const fmtDeg = (v) => `${v > 0 ? '+' : ''}${Math.round(Number(v))}°`;
+
+  const setVal = (sliderId, dispId, val, fmtFn) => {
+    if (val === undefined || val === null) return;
+    const s = document.getElementById(sliderId);
+    const d = document.getElementById(dispId);
+    if (s) s.value = String(val);
+    if (d && fmtFn) d.innerText = fmtFn(val);
+  };
+
+  const anchorSel = document.getElementById('vrHudAnchorSelect');
+  if (anchorSel && data.vr_hud_anchor) anchorSel.value = data.vr_hud_anchor;
+  const enabledChk = document.getElementById('vrHudEnabledCheck');
+  if (enabledChk && typeof data.vr_hud_enabled === 'boolean') enabledChk.checked = data.vr_hud_enabled;
+
+  if (data.vr_hud_offset_x !== undefined) setVal('vrHudOffsetXSlider', 'vrHudOffsetXVal', Number(data.vr_hud_offset_x).toFixed(2), fmtSignedM);
+  if (data.vr_hud_offset_y !== undefined) setVal('vrHudOffsetYSlider', 'vrHudOffsetYVal', Number(data.vr_hud_offset_y).toFixed(2), fmtSignedM);
+  if (data.vr_hud_depth !== undefined) setVal('vrHudDepthSlider', 'vrHudDepthVal', Number(data.vr_hud_depth).toFixed(2), (v) => `${Number(v).toFixed(2)} m`);
+  if (data.vr_hud_scale !== undefined) setVal('vrHudScaleSlider', 'vrHudScaleVal', Number(data.vr_hud_scale).toFixed(2), (v) => `${Number(v).toFixed(2)}x`);
+  if (data.vr_opacity !== undefined) {
+    const pct = Math.round(Number(data.vr_opacity) * 100);
+    setVal('vrHudOpacitySlider', 'vrHudOpacityVal', pct, (v) => `${v}%`);
+  }
+  if (data.vr_hud_curvature !== undefined) {
+    const pct = Math.round(Number(data.vr_hud_curvature) * 100);
+    setVal('vrHudCurvatureSlider', 'vrHudCurvatureVal', pct, (v) => `${v}%`);
+  }
+  if (data.vr_hud_yaw !== undefined) setVal('vrHudYawSlider', 'vrHudYawVal', Math.round(Number(data.vr_hud_yaw)), fmtDeg);
+  if (data.vr_hud_pitch !== undefined) setVal('vrHudPitchSlider', 'vrHudPitchVal', Math.round(Number(data.vr_hud_pitch)), fmtDeg);
+  if (data.vr_hud_roll !== undefined) setVal('vrHudRollSlider', 'vrHudRollVal', Math.round(Number(data.vr_hud_roll)), fmtDeg);
+}
+
+async function loadVrPresetsUI() {
+  if (!window.pywebview?.api?.get_vr_presets) return;
+  try {
+    const res = await window.pywebview.api.get_vr_presets();
+    renderVrPresetsUI(res);
+  } catch (e) {
+    console.warn('Could not load VR presets:', e);
+  }
+}
+
+function wireVrHudControls() {
+  const presetSel = document.getElementById('vrPresetSelect');
+  const presetInp = document.getElementById('vrPresetNameInput');
+  const btnSave = document.getElementById('btnSaveVrPreset');
+  const btnDel = document.getElementById('btnDeleteVrPreset');
+  const chkAuto = document.getElementById('chkVrPresetAutoSwitch');
+
+  if (presetSel && !presetSel.dataset.wiredVr) {
+    presetSel.dataset.wiredVr = '1';
+    presetSel.addEventListener('change', async () => {
+      if (!window.pywebview?.api?.apply_vr_preset) return;
+      await window.pywebview.api.apply_vr_preset(presetSel.value);
+    });
+  }
+  if (btnSave && !btnSave.dataset.wiredVr) {
+    btnSave.dataset.wiredVr = '1';
+    btnSave.addEventListener('click', async () => {
+      if (!window.pywebview?.api?.save_vr_preset) return;
+      const name = (presetInp?.value || presetSel?.value || '').trim();
+      if (!name) return;
+      const res = await window.pywebview.api.save_vr_preset(name);
+      if (res && res.success) {
+        if (presetInp) presetInp.value = '';
+        await loadVrPresetsUI();
+      }
+    });
+  }
+  if (btnDel && !btnDel.dataset.wiredVr) {
+    btnDel.dataset.wiredVr = '1';
+    btnDel.addEventListener('click', async () => {
+      if (!window.pywebview?.api?.delete_vr_preset || !presetSel?.value) return;
+      await window.pywebview.api.delete_vr_preset(presetSel.value);
+      await loadVrPresetsUI();
+    });
+  }
+  if (chkAuto && !chkAuto.dataset.wiredVr) {
+    chkAuto.dataset.wiredVr = '1';
+    chkAuto.addEventListener('change', async () => {
+      if (!window.pywebview?.api?.set_vr_preset_auto_switch) return;
+      await window.pywebview.api.set_vr_preset_auto_switch(Boolean(chkAuto.checked));
+    });
+  }
+
+  document.querySelectorAll('.vr-step-btn').forEach((btn) => {
+    if (btn.dataset.wiredVrStep) return;
+    btn.dataset.wiredVrStep = '1';
+    btn.addEventListener('click', () => {
+      const targetId = btn.dataset.target;
+      const delta = parseFloat(btn.dataset.step || '0');
+      const slider = targetId ? document.getElementById(targetId) : null;
+      if (!slider || !Number.isFinite(delta)) return;
+      const minV = parseFloat(slider.min);
+      const maxV = parseFloat(slider.max);
+      const curV = parseFloat(slider.value || '0');
+      let nextV = curV + delta;
+      if (Number.isFinite(minV)) nextV = Math.max(minV, nextV);
+      if (Number.isFinite(maxV)) nextV = Math.min(maxV, nextV);
+      const stepStr = String(slider.step || '1');
+      const decimals = stepStr.includes('.') ? stepStr.split('.')[1].length : 0;
+      slider.value = nextV.toFixed(decimals);
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  });
+}
+
+const SETTINGS_ACCORDION_STORAGE_KEY = 'aether_settings_accordions_v1';
+
+function _readSettingsAccordionState() {
+  try {
+    const raw = window.localStorage?.getItem(SETTINGS_ACCORDION_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function _writeSettingsAccordionState(state) {
+  try {
+    window.localStorage?.setItem(SETTINGS_ACCORDION_STORAGE_KEY, JSON.stringify(state || {}));
+  } catch (_) {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+function wireSettingsAccordions() {
+  if (typeof document === 'undefined') return;
+  const saved = _readSettingsAccordionState();
+
+  const applySectionState = (el, isOpen) => {
+    if (!el) return;
+    el.classList.toggle('collapsed', !isOpen);
+    const header = el.classList.contains('settings-nested-accordion')
+      ? el.querySelector(':scope > .settings-nested-header')
+      : el.querySelector(':scope > .card-header');
+    if (header) {
+      header.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    }
+  };
+
+  // Restore saved or default open/collapsed state for outer and nested accordions
+  const sections = document.querySelectorAll('.settings-accordion[data-settings-section], .settings-nested-accordion[data-settings-section]');
+  sections.forEach((sec) => {
+    const key = sec.dataset.settingsSection;
+    if (!key) return;
+    let isOpen;
+    if (Object.prototype.hasOwnProperty.call(saved, key)) {
+      isOpen = Boolean(saved[key]);
+    } else {
+      isOpen = key === 'identity';
+    }
+    applySectionState(sec, isOpen);
+
+    const header = sec.classList.contains('settings-nested-accordion')
+      ? sec.querySelector(':scope > .settings-nested-header')
+      : sec.querySelector(':scope > .card-header');
+    if (header && !header.dataset.wiredAccordion) {
+      header.dataset.wiredAccordion = '1';
+      header.addEventListener('click', (e) => {
+        if (e.target && e.target.closest('button, input, select, a, label')) return;
+        const nextOpen = sec.classList.contains('collapsed');
+        applySectionState(sec, nextOpen);
+        const st = _readSettingsAccordionState();
+        st[key] = nextOpen;
+        _writeSettingsAccordionState(st);
+      });
+    }
+  });
+
+  const btnExpandAll = document.getElementById('btnSettingsExpandAll');
+  if (btnExpandAll && !btnExpandAll.dataset.wiredAccordion) {
+    btnExpandAll.dataset.wiredAccordion = '1';
+    btnExpandAll.addEventListener('click', () => {
+      const st = _readSettingsAccordionState();
+      document.querySelectorAll('.settings-accordion[data-settings-section]').forEach((sec) => {
+        const key = sec.dataset.settingsSection;
+        applySectionState(sec, true);
+        if (key) st[key] = true;
+      });
+      // Keep nested VR accordion collapsed unless already open so double-collapse UX holds
+      const vrNested = document.getElementById('settings-vr-accordion');
+      if (vrNested && vrNested.classList.contains('collapsed')) {
+        st['hud_vr'] = false;
+      }
+      _writeSettingsAccordionState(st);
+    });
+  }
+
+  const btnCollapseAll = document.getElementById('btnSettingsCollapseAll');
+  if (btnCollapseAll && !btnCollapseAll.dataset.wiredAccordion) {
+    btnCollapseAll.dataset.wiredAccordion = '1';
+    btnCollapseAll.addEventListener('click', () => {
+      const st = _readSettingsAccordionState();
+      document.querySelectorAll('.settings-accordion[data-settings-section], .settings-nested-accordion[data-settings-section]').forEach((sec) => {
+        const key = sec.dataset.settingsSection;
+        applySectionState(sec, false);
+        if (key) st[key] = false;
+      });
+      _writeSettingsAccordionState(st);
+    });
+  }
 }
 
 if (typeof module !== "undefined" && module.exports) {
@@ -2233,7 +2660,6 @@ if (typeof module !== "undefined" && module.exports) {
     sortModelsChronologically,
     loadSettingsUI,
     loadVoicesUI,
-    wireModelRefreshButton,
     collectSettingsPayload
   };
 }

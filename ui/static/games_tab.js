@@ -32,7 +32,7 @@ function isEliteDangerousProfile(gameId, profile = null, uiCaps = null) {
 window.isEliteDangerousProfile = isEliteDangerousProfile;
 
 function switchGameSubtab(tabKey) {
-    const valid = ['settings', 'intel', 'plotter', 'controls', 'memory', 'lexicon'];
+    const valid = ['settings', 'intel', 'plotter', 'controls', 'memory', 'lexicon', 'vr'];
     const isED = activeGameId ? isEliteDangerousProfile(activeGameId) : false;
     let target = valid.includes(tabKey) ? tabKey : 'settings';
     if (target === 'plotter' && !isED) {
@@ -56,6 +56,9 @@ function switchGameSubtab(tabKey) {
     }
     if (target === 'lexicon' && activeGameId) {
         refreshGameSttLexicon(activeGameId);
+    }
+    if (target === 'vr' && activeGameId) {
+        refreshGameVrTab(activeGameId);
     }
 }
 window.switchGameSubtab = switchGameSubtab;
@@ -884,8 +887,9 @@ function renderActiveGameDetail() {
     const respStatus = document.getElementById('response-length-save-status');
     if (respStatus) respStatus.textContent = '';
 
-    // Refresh STT Lexicon if currently viewing that sub-tab
+    // Refresh STT Lexicon & Per-Game VR HUD if currently viewing those sub-tabs
     refreshGameSttLexicon(activeGameId);
+    refreshGameVrTab(activeGameId);
 
     // Companion Chit-Chat Controls
     const ccFreq = document.getElementById('select-game-chitchat-freq');
@@ -2344,11 +2348,287 @@ async function deleteMacro(phrase) {
     }
 }
 
+let _gameVrSaveTimer = null;
+let _gameVrControlsWired = false;
+
+function _formatGameVrSliderDisplay(id, rawVal) {
+    const num = Number(rawVal);
+    switch (id) {
+        case 'gameVrScaleSlider':
+            return { valId: 'gameVrScaleVal', text: `${num.toFixed(2)}x` };
+        case 'gameVrOpacitySlider':
+            return { valId: 'gameVrOpacityVal', text: `${Math.round(num)}%` };
+        case 'gameVrOffsetXSlider':
+            return { valId: 'gameVrOffsetXVal', text: `${num > 0 ? '+' : ''}${num.toFixed(2)} m` };
+        case 'gameVrOffsetYSlider':
+            return { valId: 'gameVrOffsetYVal', text: `${num > 0 ? '+' : ''}${num.toFixed(2)} m` };
+        case 'gameVrDepthSlider':
+            return { valId: 'gameVrDepthVal', text: `${num.toFixed(2)} m` };
+        case 'gameVrCurvatureSlider':
+            return { valId: 'gameVrCurvatureVal', text: `${Math.round(num)}%` };
+        case 'gameVrRollSlider':
+            return { valId: 'gameVrRollVal', text: `${num > 0 ? '+' : ''}${Math.round(num)}°` };
+        case 'gameVrYawSlider':
+            return { valId: 'gameVrYawVal', text: `${num > 0 ? '+' : ''}${Math.round(num)}°` };
+        case 'gameVrPitchSlider':
+            return { valId: 'gameVrPitchVal', text: `${num > 0 ? '+' : ''}${Math.round(num)}°` };
+        case 'gameVrHmdSmoothingSlider':
+            return { valId: 'gameVrHmdSmoothingVal', text: `${Math.round(num)}%` };
+        case 'gameVrWristSmoothingSlider':
+            return { valId: 'gameVrWristSmoothingVal', text: `${Math.round(num)}%` };
+        default:
+            return null;
+    }
+}
+
+function _collectGameVrPayload() {
+    const numVal = (id, fallback) => {
+        const el = document.getElementById(id);
+        const v = el ? parseFloat(el.value) : NaN;
+        return Number.isFinite(v) ? v : fallback;
+    };
+    return {
+        vr_anchor: document.getElementById('gameVrAnchorSelect')?.value || 'cockpit',
+        vr_wrist_auto_hide: Boolean(document.getElementById('gameVrWristAutoHideCheck')?.checked ?? true),
+        vr_scale: numVal('gameVrScaleSlider', 1.0),
+        vr_opacity: numVal('gameVrOpacitySlider', 95) / 100.0,
+        vr_x: numVal('gameVrOffsetXSlider', 0.0),
+        vr_y: numVal('gameVrOffsetYSlider', -0.12),
+        vr_depth: numVal('gameVrDepthSlider', 1.25),
+        vr_curvature: numVal('gameVrCurvatureSlider', 12) / 100.0,
+        vr_roll: numVal('gameVrRollSlider', 0),
+        vr_yaw: numVal('gameVrYawSlider', 0),
+        vr_pitch: numVal('gameVrPitchSlider', 0),
+        vr_hmd_smoothing: numVal('gameVrHmdSmoothingSlider', 60) / 100.0,
+        vr_wrist_smoothing: numVal('gameVrWristSmoothingSlider', 60) / 100.0,
+    };
+}
+
+function renderGameVrTab(data) {
+    if (!data) return;
+    const overrideEnabled = Boolean(data.override_enabled);
+    const chkOverride = document.getElementById('chkGameVrOverride');
+    if (chkOverride) chkOverride.checked = overrideEnabled;
+
+    const badge = document.getElementById('gameVrProfileBadge');
+    if (badge) {
+        const hmd = data.headset_name || 'Default HMD';
+        badge.textContent = overrideEnabled ? `Override Active (${hmd})` : `Using Global Defaults (${hmd})`;
+        badge.className = `step-status-pill ${overrideEnabled ? 'done' : 'pending'}`;
+    }
+
+    const body = document.getElementById('gameVrOverrideBody');
+    if (body) {
+        body.style.opacity = overrideEnabled ? '1' : '0.45';
+        body.style.pointerEvents = overrideEnabled ? 'auto' : 'none';
+    }
+
+    const presetSel = document.getElementById('gameVrPresetSelect');
+    if (presetSel) {
+        const presets = data.presets && typeof data.presets === 'object' ? data.presets : {};
+        const names = Object.keys(presets);
+        presetSel.innerHTML = '';
+        (names.length ? names : ['Default']).forEach((name) => {
+            const opt = document.createElement('option');
+            opt.value = name;
+            opt.textContent = name;
+            presetSel.appendChild(opt);
+        });
+        if (data.active_preset && names.includes(data.active_preset)) {
+            presetSel.value = data.active_preset;
+        }
+    }
+
+    const autoWrap = document.getElementById('gameVrAutoSwitchWrap');
+    const chkAuto = document.getElementById('chkGameVrAutoSwitch');
+    if (autoWrap) {
+        autoWrap.style.display = data.has_auto_switch_triggers ? 'block' : 'none';
+    }
+    if (chkAuto) {
+        chkAuto.checked = Boolean(data.auto_switch_enabled);
+    }
+
+    const s = data.settings || {};
+    const anchorSel = document.getElementById('gameVrAnchorSelect');
+    if (anchorSel) anchorSel.value = s.vr_anchor || 'cockpit';
+
+    const wristHideChk = document.getElementById('gameVrWristAutoHideCheck');
+    if (wristHideChk) wristHideChk.checked = (s.vr_wrist_auto_hide !== false);
+
+    const sliderValues = {
+        gameVrScaleSlider: Number(s.vr_scale ?? 1.0).toFixed(2),
+        gameVrOpacitySlider: String(Math.round(Number(s.vr_opacity ?? 0.95) * 100)),
+        gameVrOffsetXSlider: Number(s.vr_x ?? 0.0).toFixed(2),
+        gameVrOffsetYSlider: Number(s.vr_y ?? -0.12).toFixed(2),
+        gameVrDepthSlider: Number(s.vr_depth ?? 1.25).toFixed(2),
+        gameVrCurvatureSlider: String(Math.round(Number(s.vr_curvature ?? 0.12) * 100)),
+        gameVrRollSlider: String(Math.round(Number(s.vr_roll ?? 0))),
+        gameVrYawSlider: String(Math.round(Number(s.vr_yaw ?? 0))),
+        gameVrPitchSlider: String(Math.round(Number(s.vr_pitch ?? 0))),
+        gameVrHmdSmoothingSlider: String(Math.round(Number(s.vr_hmd_smoothing ?? 0.60) * 100)),
+        gameVrWristSmoothingSlider: String(Math.round(Number(s.vr_wrist_smoothing ?? 0.60) * 100)),
+    };
+
+    Object.entries(sliderValues).forEach(([sliderId, val]) => {
+        const el = document.getElementById(sliderId);
+        if (el) el.value = val;
+        const dispInfo = _formatGameVrSliderDisplay(sliderId, val);
+        if (dispInfo) {
+            const dispEl = document.getElementById(dispInfo.valId);
+            if (dispEl) dispEl.textContent = dispInfo.text;
+        }
+    });
+}
+window.renderGameVrTab = renderGameVrTab;
+
+async function refreshGameVrTab(gameId) {
+    const gid = gameId || activeGameId;
+    if (!gid || !window.pywebview?.api?.get_game_vr_settings) return;
+    try {
+        const res = await window.pywebview.api.get_game_vr_settings(gid);
+        if (res && res.success && gid === activeGameId) {
+            renderGameVrTab(res);
+        }
+    } catch (err) {
+        console.warn('Could not load per-game VR settings:', err);
+    }
+}
+window.refreshGameVrTab = refreshGameVrTab;
+
+function _scheduleGameVrSave() {
+    if (!activeGameId || !window.pywebview?.api?.update_game_vr_settings) return;
+    const targetGid = activeGameId;
+    clearTimeout(_gameVrSaveTimer);
+    _gameVrSaveTimer = setTimeout(async () => {
+        try {
+            await window.pywebview.api.update_game_vr_settings(targetGid, _collectGameVrPayload());
+        } catch (err) {
+            console.warn('Could not update per-game VR settings:', err);
+        }
+    }, 120);
+}
+
+function wireGameVrControls() {
+    if (_gameVrControlsWired) return;
+    _gameVrControlsWired = true;
+
+    const chkOverride = document.getElementById('chkGameVrOverride');
+    if (chkOverride) {
+        chkOverride.addEventListener('change', async () => {
+            if (!activeGameId || !window.pywebview?.api?.set_game_vr_override) return;
+            const res = await window.pywebview.api.set_game_vr_override(activeGameId, Boolean(chkOverride.checked));
+            if (res && res.success) renderGameVrTab(res);
+        });
+    }
+
+    const presetSel = document.getElementById('gameVrPresetSelect');
+    const presetInp = document.getElementById('gameVrPresetNameInput');
+    const btnSavePreset = document.getElementById('btnGameSaveVrPreset');
+    const btnDelPreset = document.getElementById('btnGameDeleteVrPreset');
+    const chkAutoSwitch = document.getElementById('chkGameVrAutoSwitch');
+
+    if (presetSel) {
+        presetSel.addEventListener('change', async () => {
+            if (!activeGameId || !window.pywebview?.api?.apply_vr_preset) return;
+            await window.pywebview.api.apply_vr_preset(presetSel.value, activeGameId);
+            await refreshGameVrTab(activeGameId);
+        });
+    }
+    if (btnSavePreset) {
+        btnSavePreset.addEventListener('click', async () => {
+            if (!activeGameId || !window.pywebview?.api?.save_vr_preset) return;
+            const name = (presetInp?.value || presetSel?.value || '').trim();
+            if (!name) return;
+            const res = await window.pywebview.api.save_vr_preset(name, activeGameId);
+            if (res && res.success) {
+                if (presetInp) presetInp.value = '';
+                await refreshGameVrTab(activeGameId);
+            }
+        });
+    }
+    if (btnDelPreset) {
+        btnDelPreset.addEventListener('click', async () => {
+            if (!activeGameId || !window.pywebview?.api?.delete_vr_preset || !presetSel?.value) return;
+            await window.pywebview.api.delete_vr_preset(presetSel.value, activeGameId);
+            await refreshGameVrTab(activeGameId);
+        });
+    }
+    if (chkAutoSwitch) {
+        chkAutoSwitch.addEventListener('change', async () => {
+            if (!activeGameId || !window.pywebview?.api?.set_vr_preset_auto_switch) return;
+            await window.pywebview.api.set_vr_preset_auto_switch(Boolean(chkAutoSwitch.checked), activeGameId);
+        });
+    }
+
+    document.getElementById('btnGameRecenterVrHud')?.addEventListener('click', async () => {
+        if (window.pywebview?.api?.recenter_vr_hud) {
+            await window.pywebview.api.recenter_vr_hud();
+        }
+    });
+    document.getElementById('btnGameResetVrSettings')?.addEventListener('click', async () => {
+        if (!activeGameId || !window.pywebview?.api?.reset_game_vr_settings) return;
+        const res = await window.pywebview.api.reset_game_vr_settings(activeGameId);
+        if (res && res.success) {
+            await refreshGameVrTab(activeGameId);
+        }
+    });
+
+    document.getElementById('gameVrAnchorSelect')?.addEventListener('change', _scheduleGameVrSave);
+    document.getElementById('gameVrWristAutoHideCheck')?.addEventListener('change', _scheduleGameVrSave);
+
+    [
+        'gameVrScaleSlider',
+        'gameVrOpacitySlider',
+        'gameVrOffsetXSlider',
+        'gameVrOffsetYSlider',
+        'gameVrDepthSlider',
+        'gameVrCurvatureSlider',
+        'gameVrRollSlider',
+        'gameVrYawSlider',
+        'gameVrPitchSlider',
+        'gameVrHmdSmoothingSlider',
+        'gameVrWristSmoothingSlider',
+    ].forEach((sliderId) => {
+        const el = document.getElementById(sliderId);
+        if (!el) return;
+        el.addEventListener('input', () => {
+            const dispInfo = _formatGameVrSliderDisplay(sliderId, el.value);
+            if (dispInfo) {
+                const dispEl = document.getElementById(dispInfo.valId);
+                if (dispEl) dispEl.textContent = dispInfo.text;
+            }
+            _scheduleGameVrSave();
+        });
+    });
+
+    document.querySelectorAll('#game-subtab-vr .vr-step-btn').forEach((btn) => {
+        if (btn.dataset.wiredVrStep) return;
+        btn.dataset.wiredVrStep = '1';
+        btn.addEventListener('click', () => {
+            const targetId = btn.dataset.target;
+            const delta = parseFloat(btn.dataset.step || '0');
+            const slider = targetId ? document.getElementById(targetId) : null;
+            if (!slider || !Number.isFinite(delta)) return;
+            const minV = parseFloat(slider.min);
+            const maxV = parseFloat(slider.max);
+            const curV = parseFloat(slider.value || '0');
+            let nextV = curV + delta;
+            if (Number.isFinite(minV)) nextV = Math.max(minV, nextV);
+            if (Number.isFinite(maxV)) nextV = Math.min(maxV, nextV);
+            const stepStr = String(slider.step || '1');
+            const decimals = stepStr.includes('.') ? stepStr.split('.')[1].length : 0;
+            slider.value = nextV.toFixed(decimals);
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    });
+}
+
 function initGamesTabEvents() {
-    // Games 3-Tab Sub-Navigation
+    // Games Sub-Navigation
     document.querySelectorAll('.game-subtab-btn').forEach(btn => {
         btn.addEventListener('click', () => switchGameSubtab(btn.dataset.gameSubtab));
     });
+    wireGameVrControls();
 
     // Inline Game Display-Name Rename
     document.getElementById('btn-rename-game')?.addEventListener('click', openRenameGameInline);

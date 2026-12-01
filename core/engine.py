@@ -705,6 +705,7 @@ class AetherEngine:
         self.audio: Optional[AudioPipeline] = None
         self.audio_player = InterruptibleAudioPlayer()
         self.hud_window = None
+        self.vr_hud_handler: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None
         self._ptt_active: bool = False
         self._last_ptt_toggle_time: float = 0.0
         self.session = None
@@ -1039,6 +1040,7 @@ class AetherEngine:
             on_ptt_toggle=self.toggle_ptt,
             on_hud_mode_cycle=lambda: self.notify("hud_cycle_mode", {}),
             on_game_mode_toggle=_handle_game_mode_hotkey_toggle,
+            on_vr_hud_reset=lambda: self.notify("vr_hud_reset", {}),
             config_getter=self.config_getter
         )
 
@@ -1844,6 +1846,56 @@ class AetherEngine:
         except Exception:
             pass
         return transcript
+
+    async def _maybe_handle_vr_hud_voice_command(
+        self,
+        transcript: str,
+        agent_name: str = "Aether",
+        speak_result: bool = True,
+    ) -> bool:
+        """
+        Zero-latency local fast-path interceptor for VR HUD relative adjustments,
+        safety-net reset/recenter, and preset switching before hitting the LLM.
+        """
+        if not transcript:
+            return False
+        try:
+            from ui.vr_overlay_manager import parse_vr_hud_voice_command
+            parsed = parse_vr_hud_voice_command(transcript, agent_name=agent_name)
+        except Exception:
+            return False
+        if not parsed:
+            return False
+
+        res: Dict[str, Any] = {}
+        handler = getattr(self, "vr_hud_handler", None)
+        if callable(handler):
+            try:
+                res = handler(parsed) or {}
+            except Exception as err:
+                logger.warning(f"[VR HUD VOICE] Handler error: {err}")
+                res = {"success": False, "error": str(err)}
+        else:
+            self.notify("vr_hud_voice_command", parsed)
+
+        if res.get("success") is False and parsed.get("action") == "preset":
+            spoken_ack = res.get("error") or f"VR HUD preset {parsed.get('preset_name', '')} not found."
+            ui_msg = f"🥽 {spoken_ack}"
+        else:
+            spoken_ack = res.get("spoken_ack") or parsed.get("spoken_ack") or "VR HUD updated."
+            ui_msg = f"🥽 {res.get('ui_message') or parsed.get('ui_message') or spoken_ack}"
+
+        self.notify("chat_event", {
+            "type": "system",
+            "content": ui_msg,
+            "source": "system",
+        })
+        if speak_result and spoken_ack and not getattr(self, "is_speaking", False):
+            try:
+                await self._speak_feedback(spoken_ack)
+            except Exception as sp_err:
+                logger.debug(f"[VR HUD VOICE] Speak feedback skipped: {sp_err}")
+        return True
 
     def _desired_pipeline_mode(self) -> str:
         """Resolves whether the engine should run 'modular' or 'live' given config, TTRPG, and Game Economy Mode."""
@@ -4453,6 +4505,13 @@ class AetherEngine:
                         elif self._is_kill_command(clean_user_speech, kill_phrase, agent_name):
                             logger.info(f"[KILL PHRASE DETECTED: '{clean_user_speech}'] -> Halting audio!")
                             self.kill_audio()
+                        # Check Zero-Latency VR HUD Fast-Path Voice Command
+                        elif (
+                            not getattr(self, "_turn_intercept_fired", False)
+                            and await self._maybe_handle_vr_hud_voice_command(clean_user_speech, agent_name=agent_name, speak_result=True)
+                        ):
+                            self._turn_intercept_fired = True
+                            self._suppress_live_turn_audio = True
                         # Check Game Mode Voice Interception (Mode toggle or Fast-path macro)
                         elif (
                             hasattr(self, "game_engine")
@@ -5843,6 +5902,13 @@ class AetherEngine:
                     self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
                     continue
 
+                if await self._maybe_handle_vr_hud_voice_command(user_prompt, agent_name=agent_name, speak_result=True):
+                    if self.audio:
+                        self.audio.reset_vad()
+                    if not is_wake_idle:
+                        self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
+                    continue
+
                 # Gaming Subsystem Interception (Mode toggle or Fast-path macro)
                 if hasattr(self, "game_engine") and self.game_engine:
                     intercept = await self.game_engine.intercept_voice_turn_async(user_prompt, agent_name=agent_name)
@@ -6658,9 +6724,13 @@ class AetherEngine:
                                                     is_authorized = False
 
                                             if is_authorized:
-                                                # 5a. Try Parallel Fast-Path Pipeline (fires macro/media/replay WITHOUT stopping TTS!)
-                                                fired_parallel = False
-                                                if hasattr(self, "game_engine") and self.game_engine:
+                                                # 5a. Try Parallel Fast-Path Pipeline (VR HUD / macro / media / replay WITHOUT stopping TTS!)
+                                                fired_parallel = await self._maybe_handle_vr_hud_voice_command(
+                                                    int_text,
+                                                    agent_name=agent_name,
+                                                    speak_result=False,
+                                                )
+                                                if not fired_parallel and hasattr(self, "game_engine") and self.game_engine:
                                                     p_intercept = await self.game_engine.intercept_voice_turn_async(int_text, agent_name=agent_name)
                                                     if p_intercept.handled and (
                                                         p_intercept.action_type in ("fast_path_macro", "confirmation_level_toggle", "replay_capture")

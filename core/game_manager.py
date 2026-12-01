@@ -2189,6 +2189,68 @@ class GameManager:
             self._save_profiles(self.data, target_game_id=game_id)
             return {"success": True, "game_id": game_id, "game_memory_enabled": bool(enabled)}
 
+    def get_vr_preset_auto_switch(self, game_id: Optional[str] = None) -> bool:
+        """Returns whether telemetry-driven VR HUD preset auto-switching is enabled for `game_id` (default False)."""
+        gid = game_id or self.data.get("active_profile", "")
+        profile = self.get_profile(gid) if gid else None
+        if not profile:
+            return False
+        return bool(profile.get("vr_preset_auto_switch", False))
+
+    def set_vr_preset_auto_switch(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables telemetry-driven VR HUD preset auto-switching for `game_id`."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            profile["vr_preset_auto_switch"] = bool(enabled)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id, "vr_preset_auto_switch": bool(enabled)}
+
+    def get_vr_override_enabled(self, game_id: Optional[str] = None) -> bool:
+        """Returns whether `game_id` overrides Global VR HUD Settings (default False)."""
+        gid = game_id or self.data.get("active_profile", "")
+        profile = self.get_profile(gid) if gid else None
+        if not profile:
+            return False
+        return bool(profile.get("vr_override_enabled", False))
+
+    def set_vr_override_enabled(self, game_id: str, enabled: bool) -> Dict[str, Any]:
+        """Enables or disables per-game VR HUD override (when False, inherits Global VR Settings)."""
+        with self._lock:
+            profile = self.get_profile(game_id)
+            if not profile:
+                return {"success": False, "error": f"Game profile '{game_id}' not found."}
+            profile["vr_override_enabled"] = bool(enabled)
+            self._save_profiles(self.data, target_game_id=game_id)
+            return {"success": True, "game_id": game_id, "vr_override_enabled": bool(enabled)}
+
+    def get_module_vr_config(self, game_id: str) -> Dict[str, Any]:
+        """Returns module-declared `default_vr_presets` and whether `vr_hud_preset` triggers exist."""
+        profile = self.get_profile(game_id) or {}
+        default_presets: Dict[str, Any] = {}
+        try:
+            from core.game_modules import get_module_for_game
+            mod = get_module_for_game(game_id, profile=profile)
+            raw_presets = mod.get("default_vr_presets") if isinstance(mod, dict) else None
+            if isinstance(raw_presets, dict):
+                default_presets = copy.deepcopy(raw_presets)
+        except Exception:
+            pass
+        has_auto_switch = False
+        try:
+            triggers = self.get_triggers(game_id) if game_id else []
+            has_auto_switch = any(
+                isinstance(t, dict) and str(t.get("action_type") or "").strip().lower() == "vr_hud_preset"
+                for t in triggers
+            )
+        except Exception:
+            pass
+        return {
+            "default_vr_presets": default_presets,
+            "has_auto_switch_triggers": bool(has_auto_switch),
+        }
+
     def get_module_profile_toggles(self, game_id: str) -> List[Dict[str, Any]]:
         """Returns any declarative `profile_toggles` declared by the game's module along with current values."""
         profile = self.get_profile(game_id) or {}

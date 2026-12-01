@@ -1741,24 +1741,13 @@ window.aetherUI = {
         }
       }
 
-      // Discover and populate dynamic model endpoints
-      try {
-        let discoveredModels = null;
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.get_discovered_models) {
-          discoveredModels = await window.pywebview.api.get_discovered_models();
-        }
-        if (typeof updateSettingsModelDropdowns === "function") {
-          updateSettingsModelDropdowns(discoveredModels, cfg);
-        } else if (typeof updateAllModelDropdowns === "function") {
-          updateAllModelDropdowns(discoveredModels, cfg);
-        } else if (typeof populateModelDropdowns === "function") {
-          populateModelDropdowns(discoveredModels, cfg);
-        }
-      } catch (err) {
-        console.warn("Could not load discovered models:", err);
-        if (typeof updateSettingsModelDropdowns === "function") {
-          updateSettingsModelDropdowns({}, cfg);
-        }
+      // Populate model endpoint dropdowns from curated defaults & Custom overrides
+      if (typeof updateSettingsModelDropdowns === "function") {
+        updateSettingsModelDropdowns({}, cfg);
+      } else if (typeof updateAllModelDropdowns === "function") {
+        updateAllModelDropdowns({}, cfg);
+      } else if (typeof populateModelDropdowns === "function") {
+        populateModelDropdowns({}, cfg);
       }
 
       const activePrimary = cfg.primary_model_endpoint || api.model_id || cfg.tier1_fast_model || "gemini-3.8-live";
@@ -2037,8 +2026,14 @@ window.aetherUI = {
         const vrHudScaleNum = Number(cfg.ui.vr_hud_scale ?? 1.0);
         const vrHudScaleSlider = document.getElementById("vrHudScaleSlider");
         const vrHudScaleDisp = document.getElementById("vrHudScaleVal");
-        if (vrHudScaleSlider) vrHudScaleSlider.value = vrHudScaleNum.toFixed(1);
-        if (vrHudScaleDisp) vrHudScaleDisp.innerText = `${vrHudScaleNum.toFixed(1)}x`;
+        if (vrHudScaleSlider) vrHudScaleSlider.value = vrHudScaleNum.toFixed(2);
+        if (vrHudScaleDisp) vrHudScaleDisp.innerText = `${vrHudScaleNum.toFixed(2)}x`;
+
+        const vrOpacityPct = Math.round(Number(cfg.ui.vr_opacity ?? 0.95) * 100);
+        const vrOpacitySlider = document.getElementById("vrHudOpacitySlider");
+        const vrOpacityDisp = document.getElementById("vrHudOpacityVal");
+        if (vrOpacitySlider) vrOpacitySlider.value = String(vrOpacityPct);
+        if (vrOpacityDisp) vrOpacityDisp.innerText = `${vrOpacityPct}%`;
 
         const vrHudOffsetXNum = Number(cfg.ui.vr_hud_offset_x ?? 0.0);
         const vrHudOffsetXSlider = document.getElementById("vrHudOffsetXSlider");
@@ -2166,6 +2161,7 @@ window.aetherUI = {
                 const vrY = parseFloat(document.getElementById("vrHudOffsetYSlider")?.value || "-0.12");
                 const vrDepth = parseFloat(document.getElementById("vrHudDepthSlider")?.value || "1.25");
                 const vrScale = parseFloat(document.getElementById("vrHudScaleSlider")?.value || "1.0");
+                const vrOpacity = parseInt(document.getElementById("vrHudOpacitySlider")?.value || "95", 10) / 100.0;
                 const vrCurv = parseInt(document.getElementById("vrHudCurvatureSlider")?.value || "12", 10) / 100.0;
                 const vrYaw = parseFloat(document.getElementById("vrHudYawSlider")?.value || "0");
                 const vrPitch = parseFloat(document.getElementById("vrHudPitchSlider")?.value || "0");
@@ -2188,6 +2184,7 @@ window.aetherUI = {
                   vr_hud_anchor: vrAnchor,
                   vr_hud_depth: vrDepth,
                   vr_hud_scale: vrScale,
+                  vr_opacity: vrOpacity,
                   vr_hud_offset_x: vrX,
                   vr_hud_offset_y: vrY,
                   vr_hud_curvature: vrCurv,
@@ -2217,7 +2214,11 @@ window.aetherUI = {
             pushHudPreview();
           });
           vrHudScaleSlider?.addEventListener("input", () => {
-            if (vrHudScaleDisp) vrHudScaleDisp.innerText = `${parseFloat(vrHudScaleSlider.value).toFixed(1)}x`;
+            if (vrHudScaleDisp) vrHudScaleDisp.innerText = `${parseFloat(vrHudScaleSlider.value).toFixed(2)}x`;
+            pushHudPreview();
+          });
+          vrOpacitySlider?.addEventListener("input", () => {
+            if (vrOpacityDisp) vrOpacityDisp.innerText = `${vrOpacitySlider.value}%`;
             pushHudPreview();
           });
           vrHudOffsetXSlider?.addEventListener("input", () => {
@@ -2276,8 +2277,10 @@ window.aetherUI = {
             if (vrHudOffsetYDisp) vrHudOffsetYDisp.innerText = "-0.12 m";
             if (vrHudDepthSlider) vrHudDepthSlider.value = "1.25";
             if (vrHudDepthDisp) vrHudDepthDisp.innerText = "1.25 m";
-            if (vrHudScaleSlider) vrHudScaleSlider.value = "1.0";
-            if (vrHudScaleDisp) vrHudScaleDisp.innerText = "1.0x";
+            if (vrHudScaleSlider) vrHudScaleSlider.value = "1.00";
+            if (vrHudScaleDisp) vrHudScaleDisp.innerText = "1.00x";
+            if (vrOpacitySlider) vrOpacitySlider.value = "95";
+            if (vrOpacityDisp) vrOpacityDisp.innerText = "95%";
             if (vrHudCurvSlider) vrHudCurvSlider.value = "12";
             if (vrHudCurvDisp) vrHudCurvDisp.innerText = "12%";
             if (vrHudRollSlider) vrHudRollSlider.value = "0";
@@ -2644,6 +2647,7 @@ window.aetherUI = {
           vr_hud_anchor: document.getElementById("vrHudAnchorSelect")?.value || this.currentConfig?.ui?.vr_hud_anchor || "cockpit",
           vr_hud_depth: document.getElementById("vrHudDepthSlider") ? parseFloat(document.getElementById("vrHudDepthSlider").value) : (this.currentConfig?.ui?.vr_hud_depth ?? 1.25),
           vr_hud_scale: document.getElementById("vrHudScaleSlider") ? parseFloat(document.getElementById("vrHudScaleSlider").value) : (this.currentConfig?.ui?.vr_hud_scale ?? 1.0),
+          vr_opacity: document.getElementById("vrHudOpacitySlider") ? (parseInt(document.getElementById("vrHudOpacitySlider").value, 10) / 100.0) : (this.currentConfig?.ui?.vr_opacity ?? 0.95),
           vr_hud_offset_x: document.getElementById("vrHudOffsetXSlider") ? parseFloat(document.getElementById("vrHudOffsetXSlider").value) : (this.currentConfig?.ui?.vr_hud_offset_x ?? 0.0),
           vr_hud_offset_y: document.getElementById("vrHudOffsetYSlider") ? parseFloat(document.getElementById("vrHudOffsetYSlider").value) : (this.currentConfig?.ui?.vr_hud_offset_y ?? -0.12),
           vr_hud_curvature: document.getElementById("vrHudCurvatureSlider") ? (parseInt(document.getElementById("vrHudCurvatureSlider").value, 10) / 100.0) : (this.currentConfig?.ui?.vr_hud_curvature ?? 0.12),
@@ -2944,6 +2948,14 @@ window.aetherUI = {
     } else if (type === "oauth_status_updated") {
       if (typeof window.renderOAuthStatus === "function") {
         window.renderOAuthStatus(data);
+      }
+    } else if (type === "drive_sync_status") {
+      if (typeof window.renderDriveSyncStatus === "function") {
+        window.renderDriveSyncStatus(data);
+      }
+    } else if (type === "vr_settings_updated") {
+      if (typeof window.applyVrSettingsToSliders === "function") {
+        window.applyVrSettingsToSliders(data);
       }
     } else if (type === "companion_deck_clients") {
       if (typeof window.updateCompanionConnectedCount === "function") {

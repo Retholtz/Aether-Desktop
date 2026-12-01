@@ -2152,3 +2152,45 @@ def type_text_to_foreground(text: str, press_enter: bool = False) -> dict:
     except Exception as e:
         return {"status": "error", "message": f"type_text_to_foreground failed: {e}"}
 
+
+_VR_HUD_TOOL_HANDLER = None
+
+
+def set_vr_hud_tool_handler(fn) -> None:
+    """Registers the active GuiBridge handler for the `adjust_vr_hud` LLM tool."""
+    global _VR_HUD_TOOL_HANDLER
+    _VR_HUD_TOOL_HANDLER = fn
+
+
+def adjust_vr_hud(
+    action: str = "nudge",
+    dx: float = 0.0,
+    dy: float = 0.0,
+    dz: float = 0.0,
+    d_scale: float = 0.0,
+    d_yaw: float = 0.0,
+    d_pitch: float = 0.0,
+    d_roll: float = 0.0,
+    d_opacity: float = 0.0,
+    preset_name: str = "",
+) -> dict:
+    """Adjusts the 3D VR HUD position, scale, rotation, opacity, preset, or resets/recenters it."""
+    if callable(_VR_HUD_TOOL_HANDLER):
+        try:
+            return _VR_HUD_TOOL_HANDLER(
+                action=str(action or "nudge").strip().lower(),
+                dx=float(dx or 0.0),
+                dy=float(dy or 0.0),
+                dz=float(dz or 0.0),
+                d_scale=float(d_scale or 0.0),
+                d_yaw=float(d_yaw or 0.0),
+                d_pitch=float(d_pitch or 0.0),
+                d_roll=float(d_roll or 0.0),
+                d_opacity=float(d_opacity or 0.0),
+                preset_name=str(preset_name or "").strip(),
+            )
+        except Exception as e:
+            return {"status": "error", "message": f"adjust_vr_hud failed: {e}"}
+    return {"status": "error", "message": "VR HUD overlay manager is not initialized."}
+
+

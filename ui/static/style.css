@@ -5080,3 +5080,87 @@ select option,
   font-size: 0.68rem;
   font-weight: 700;
 }
+
+/* Collapsible Settings Cards & Nested VR Accordion */
+.settings-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.settings-accordion > .card-header {
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease;
+}
+
+.settings-accordion > .card-header:hover {
+  background: rgba(56, 189, 248, 0.06);
+}
+
+.settings-accordion.collapsed > .card-body {
+  display: none;
+}
+
+.settings-accordion-chevron {
+  display: inline-block;
+  width: 16px;
+  margin-right: 6px;
+  color: #93c5fd;
+  font-size: 0.85rem;
+  text-align: center;
+  transition: transform 0.15s ease;
+}
+
+.settings-accordion.collapsed > .card-header .settings-accordion-chevron {
+  transform: rotate(-90deg);
+}
+
+.settings-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.settings-nested-accordion {
+  margin-top: 12px;
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.1));
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.14);
+}
+
+.settings-nested-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  cursor: pointer;
+  user-select: none;
+  background: rgba(56, 189, 248, 0.05);
+  transition: background 0.15s ease;
+  flex-wrap: wrap;
+}
+
+.settings-nested-header:hover {
+  background: rgba(56, 189, 248, 0.10);
+}
+
+.settings-nested-body {
+  padding: 14px;
+  border-top: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}
+
+.settings-nested-accordion.collapsed > .settings-nested-body {
+  display: none;
+}
+
+.settings-nested-accordion.collapsed > .settings-nested-header .settings-accordion-chevron {
+  transform: rotate(-90deg);
+}

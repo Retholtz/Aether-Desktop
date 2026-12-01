@@ -354,6 +354,18 @@ def main():
     if hasattr(bridge._engine, "hotkey_manager") and bridge._engine.hotkey_manager:
         bridge._engine.hotkey_manager.start()
 
+    if os.environ.get("AETHER_TESTING") != "1":
+        try:
+            sync_cfg = (bridge.get_raw_config() or {}).get("sync", {}) or {}
+            if sync_cfg.get("enabled") and sync_cfg.get("auto_sync_on_startup", True):
+                threading.Thread(
+                    target=bridge.trigger_drive_sync_now,
+                    daemon=True,
+                    name="DriveStartupSync",
+                ).start()
+        except Exception:
+            pass
+
     # 3. Create PyWebView HUD window runner (loading from ui/static/)
     hud = HudWindow(
         bridge=bridge,
@@ -413,6 +425,19 @@ def main():
         if hasattr(bridge._engine, "user_memory") and bridge._engine.user_memory:
             try:
                 bridge._engine.user_memory.close()
+            except Exception:
+                pass
+        if os.environ.get("AETHER_TESTING") != "1":
+            try:
+                sync_cfg = (bridge.get_raw_config() or {}).get("sync", {}) or {}
+                if sync_cfg.get("enabled") and sync_cfg.get("auto_sync_on_shutdown", True):
+                    sync_t = threading.Thread(
+                        target=bridge.trigger_drive_sync_now,
+                        daemon=True,
+                        name="DriveShutdownSync",
+                    )
+                    sync_t.start()
+                    sync_t.join(timeout=2.5)
             except Exception:
                 pass
         if hasattr(bridge._engine, "telemetry_db") and bridge._engine.telemetry_db:
