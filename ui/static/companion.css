@@ -84,31 +84,51 @@ html, body {
   color: var(--text-dim);
 }
 
-.game-badge {
-  font-size: 0.78rem;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  color: var(--cyan);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 44vw;
-}
-
-.wake-btn {
+.hud-state-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  min-height: 36px;
-  padding: 4px 10px;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid #8e9bb0;
+  color: #8e9bb0;
+  white-space: nowrap;
+  max-width: 34vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.hud-state-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wake-btn,
+.audio-route-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 34px;
+  padding: 4px 9px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-dim);
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -116,6 +136,25 @@ html, body {
   border-color: var(--amber);
   color: var(--amber);
   background: rgba(251, 191, 36, 0.12);
+}
+.audio-route-btn.active {
+  border-color: var(--emerald);
+  color: var(--emerald);
+  background: rgba(52, 211, 153, 0.14);
+}
+.stop-speech-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 4px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  background: rgba(248, 113, 113, 0.16);
+  color: var(--rose);
+  font-size: 0.85rem;
+  cursor: pointer;
 }
 
 /* Main Content */
@@ -755,6 +794,525 @@ html, body {
   cursor: pointer;
 }
 
+#pane-hud {
+  padding-bottom: 136px;
+}
+
+/* Documents Hub */
+.doc-cat-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.doc-cat-tab {
+  min-height: 40px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-dim);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.doc-cat-tab.active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+.doc-search-card {
+  margin-bottom: 10px;
+}
+
+.doc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 11px 12px;
+}
+
+.doc-row-main {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.doc-row-title {
+  font-weight: 700;
+  font-size: 0.92rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.doc-row-meta {
+  font-size: 0.74rem;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+.doc-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.doc-sync-btn {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+.doc-sync-btn.is-synced {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.12);
+}
+
+.doc-sync-btn.is-outdated {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(251, 191, 36, 0.14);
+}
+
+.doc-drive-chip.synced {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  color: #34d399;
+  background: rgba(52, 211, 153, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+}
+
+.doc-resync-icon-btn {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 6px;
+  font-size: 0.9rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.doc-preview-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.doc-preview-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px;
+}
+
+.doc-preview-title {
+  flex: 1;
+  min-width: 120px;
+  font-weight: 700;
+  font-size: 0.9rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.doc-drive-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 0.8rem;
+}
+
+.doc-preview-body {
+  background: #ffffff;
+  color: #0f172a;
+  border-radius: 12px;
+  padding: 14px;
+  overflow-x: auto;
+  line-height: 1.5;
+  font-size: 0.92rem;
+}
+
+.doc-preview-body img {
+  max-width: 100%;
+  height: auto;
+}
+
+.doc-img-wrap {
+  margin: 12px 0;
+  text-align: center;
+}
+
+.doc-img-wrap img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+}
+
+.doc-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 10px 0;
+}
+
+.doc-preview-body table:not(.doc-pptx-canvas-table) {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+.doc-preview-body table:not(.doc-pptx-canvas-table) th,
+.doc-preview-body table:not(.doc-pptx-canvas-table) td {
+  border: 1px solid #d1d5db;
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+.doc-preview-body table:not(.doc-pptx-canvas-table) th {
+  background: #f3f4f6;
+  color: #1e293b;
+  font-weight: 600;
+}
+
+.doc-preview-body table:not(.doc-pptx-canvas-table) tr:nth-child(even) td {
+  background: #f9fafb;
+}
+
+/* PPTX True 16:9 Visual Slide Canvas */
+.doc-pptx-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  color: #1e293b;
+}
+
+.doc-notes-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.doc-pptx-slide-frame {
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  overflow: hidden;
+  margin-bottom: 18px;
+  background: #ffffff;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.1);
+}
+
+.doc-pptx-frame-bar {
+  background: #e2e8f0;
+  color: #475569;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.doc-pptx-canvas {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  container-type: inline-size;
+  font-family: Calibri, "Segoe UI", Arial, sans-serif;
+  box-sizing: border-box;
+}
+
+.doc-pptx-layer {
+  position: absolute;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.doc-pptx-layer-box {
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+.doc-pptx-layer-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.doc-pptx-layer-tbl {
+  overflow: auto;
+}
+
+.doc-pptx-canvas-table {
+  width: 100% !important;
+  height: 100% !important;
+  border-collapse: collapse !important;
+  table-layout: fixed;
+  margin: 0 !important;
+}
+
+.doc-pptx-canvas-table th,
+.doc-pptx-canvas-table td {
+  border: 1px solid #cbd5e1 !important;
+  padding: 0.35cqw 0.5cqw !important;
+  vertical-align: middle !important;
+  overflow-wrap: break-word;
+}
+
+.doc-pptx-notes {
+  border-top: 1px dashed #cbd5e1;
+  background: #f8fafc;
+  padding: 10px 12px;
+  font-size: 0.8rem;
+  color: #334155;
+}
+
+.doc-pptx-notes.hidden-notes {
+  display: none !important;
+}
+
+.doc-pptx-notes-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #0f766e;
+  margin-bottom: 4px;
+}
+
+/* XLSX Interactive Multi-Sheet Grid */
+.doc-xlsx-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid #cbd5e1;
+  padding-bottom: 8px;
+}
+
+.doc-xlsx-tab-btn {
+  appearance: none;
+  border: 1px solid #cbd5e1;
+  background: #f1f5f9;
+  color: #334155;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.doc-xlsx-tab-btn.active {
+  background: #0b2545;
+  color: #ffffff;
+  border-color: #0b2545;
+}
+
+.doc-xlsx-sheet {
+  display: none;
+}
+
+.doc-xlsx-sheet.active {
+  display: block;
+}
+
+.doc-xlsx-sheet-print-title {
+  display: none;
+}
+
+.doc-xlsx-grid {
+  font-size: 0.76rem !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-xlsx-rowhdr,
+.doc-xlsx-colhdr {
+  background: #e2e8f0 !important;
+  color: #475569 !important;
+  font-weight: 700 !important;
+  text-align: center !important;
+  min-width: 30px;
+}
+
+.doc-xlsx-trunc-note {
+  margin-top: 8px;
+  font-size: 0.74rem;
+  color: #64748b;
+  font-style: italic;
+}
+
+/* Bigger Floating Hold-to-Talk Mic Button Above Input Bar */
+.hud-mic-fab {
+  position: fixed;
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 70px);
+  z-index: 28;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  border: 2px solid rgba(56, 189, 248, 0.55);
+  background: linear-gradient(145deg, #1e293b, #0f172a);
+  color: var(--text);
+  font-size: 1.65rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.hud-mic-fab.hand-right {
+  right: 16px;
+  left: auto;
+}
+.hud-mic-fab.hand-left {
+  left: 16px;
+  right: auto;
+}
+.hud-mic-fab.recording {
+  border-color: var(--rose);
+  background: rgba(248, 113, 113, 0.28);
+  transform: scale(1.08);
+  animation: micPulseRed 0.95s ease-in-out infinite;
+}
+.hud-mic-fab.disabled-http {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* HUD Remote Control Bar */
+.hud-control-bar {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom));
+  z-index: 25;
+  width: 100%;
+  max-width: 760px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: rgba(11, 15, 25, 0.96);
+  backdrop-filter: blur(12px);
+  border-top: 1px solid var(--border);
+}
+
+.hud-text-form {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hud-text-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.94rem;
+}
+.hud-text-input:focus {
+  outline: none;
+  border-color: var(--cyan);
+}
+
+.hud-send-btn {
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 50%;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--cyan);
+  font-size: 1.05rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.hud-mic-btn {
+  min-width: 48px;
+  min-height: 48px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 1.25rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.hud-mic-btn.recording {
+  border-color: var(--rose);
+  background: rgba(248, 113, 113, 0.25);
+  transform: scale(1.06);
+  animation: micPulseRed 0.95s ease-in-out infinite;
+}
+
+.hud-mic-btn.disabled-http {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+@keyframes micPulseRed {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.65); }
+  50% { box-shadow: 0 0 0 10px rgba(248, 113, 113, 0); }
+}
+
 /* Bottom Navigation */
 .bottom-nav {
   position: fixed;
@@ -843,8 +1401,8 @@ html, body {
 #pinInput {
   min-height: 52px;
   text-align: center;
-  font-size: 1.6rem;
-  letter-spacing: 0.45em;
+  font-size: 1.45rem;
+  letter-spacing: 0.34em;
   border-radius: 12px;
   border: 1px solid var(--border);
   background: var(--bg);
@@ -872,7 +1430,7 @@ html, body {
 
 .toast {
   position: fixed;
-  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 12px);
+  bottom: calc(var(--nav-h) + env(safe-area-inset-bottom) + 74px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 60;

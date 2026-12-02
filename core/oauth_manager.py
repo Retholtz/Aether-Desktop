@@ -2984,11 +2984,147 @@ class OAuthManager:
         folder_id = self._ensure_drive_folder_path(parts, headers)
         return folder_id, "/".join(parts)
 
+    def _find_existing_drive_file(
+        self,
+        name: str,
+        target_mime: str,
+        folder_id: Optional[str],
+        headers: Dict[str, str],
+    ) -> Optional[Dict[str, Any]]:
+        """Finds the newest non-trashed Drive file matching `(name, target_mime, folder_id)`."""
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            return None
+        escaped_name = clean_name.replace("\\", "\\\\").replace("'", "\\'")
+        clauses = [
+            f"name = '{escaped_name}'",
+            f"mimeType = '{target_mime}'",
+            "trashed = false",
+        ]
+        if folder_id:
+            escaped_folder = str(folder_id).replace("\\", "\\\\").replace("'", "\\'")
+            clauses.append(f"'{escaped_folder}' in parents")
+        q = " and ".join(clauses)
+        try:
+            r_list = requests.get(
+                "https://www.googleapis.com/drive/v3/files",
+                headers=headers,
+                params={
+                    "q": q,
+                    "orderBy": "modifiedTime desc",
+                    "pageSize": 1,
+                    "fields": "files(id,name,webViewLink,mimeType)",
+                },
+                timeout=15,
+            )
+            if r_list.ok and r_list.content:
+                files = (r_list.json() or {}).get("files") or []
+                if files and isinstance(files[0], dict) and files[0].get("id"):
+                    return files[0]
+        except Exception as e:
+            logger.debug(f"[OAUTH] Drive existing file lookup skipped for '{clean_name}': {e}")
+        return None
+
+    def _upload_or_update_google_workspace_file(
+        self,
+        *,
+        file_bytes: bytes,
+        source_mime: str,
+        target_mime: str,
+        title: str,
+        folder_id: Optional[str],
+        headers: Dict[str, str],
+        existing_file_id: Optional[str] = None,
+        boundary_prefix: str = "aether_doc",
+    ) -> tuple:
+        """
+        Uploads a document/deck/sheet to Google Drive, preferring in-place `PATCH` if `existing_file_id`
+        or an existing file of the same name + mimeType exists in `folder_id`, falling back to `POST`.
+        Returns `(requests.Response, was_updated: bool)`.
+        """
+        def _build_multipart(meta_dict: Dict[str, Any]) -> tuple:
+            boundary = f"{boundary_prefix}_{secrets.token_hex(16)}"
+            meta_json = json.dumps(meta_dict, ensure_ascii=False).encode("utf-8")
+            body = (
+                f"--{boundary}\r\n"
+                f"Content-Type: application/json; charset=UTF-8\r\n\r\n"
+            ).encode("utf-8") + meta_json + (
+                f"\r\n--{boundary}\r\n"
+                f"Content-Type: {source_mime}\r\n\r\n"
+            ).encode("utf-8") + file_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+            req_hdrs = dict(headers)
+            req_hdrs["Content-Type"] = f"multipart/related; boundary={boundary}"
+            return req_hdrs, body
+
+        def _try_patch(file_id: str) -> tuple:
+            # Google Drive API v3 rejects `parents` in PATCH metadata; send only `name`.
+            req_hdrs, body = _build_multipart({"name": title})
+            r_patch = requests.patch(
+                f"https://www.googleapis.com/upload/drive/v3/files/{file_id}",
+                headers=req_hdrs,
+                params={
+                    "uploadType": "multipart",
+                    "fields": "id,name,webViewLink,mimeType,trashed",
+                },
+                data=body,
+                timeout=60,
+            )
+            if r_patch.ok:
+                payload = r_patch.json() if r_patch.content else {}
+                if payload.get("trashed"):
+                    return r_patch, False, True
+                return r_patch, True, False
+            if r_patch.status_code == 404:
+                return r_patch, False, True
+            return r_patch, False, False
+
+        supplied_id = str(existing_file_id or "").strip()
+        target_id = supplied_id
+        if not target_id:
+            match = self._find_existing_drive_file(title, target_mime, folder_id, headers)
+            target_id = str((match or {}).get("id") or "").strip()
+
+        if target_id:
+            r_patch, patched_ok, should_fallback = _try_patch(target_id)
+            if patched_ok:
+                return r_patch, True
+            if not should_fallback:
+                return r_patch, False
+            if supplied_id:
+                match = self._find_existing_drive_file(title, target_mime, folder_id, headers)
+                fallback_id = str((match or {}).get("id") or "").strip()
+                if fallback_id and fallback_id != target_id:
+                    r_patch2, patched_ok2, should_fallback2 = _try_patch(fallback_id)
+                    if patched_ok2:
+                        return r_patch2, True
+                    if not should_fallback2:
+                        return r_patch2, False
+
+        metadata: Dict[str, Any] = {
+            "name": title,
+            "mimeType": target_mime,
+        }
+        if folder_id:
+            metadata["parents"] = [folder_id]
+        req_headers, body_bytes = _build_multipart(metadata)
+        r_post = requests.post(
+            "https://www.googleapis.com/upload/drive/v3/files",
+            headers=req_headers,
+            params={
+                "uploadType": "multipart",
+                "fields": "id,name,webViewLink,mimeType",
+            },
+            data=body_bytes,
+            timeout=60,
+        )
+        return r_post, False
+
     def upload_pptx_to_google_slides(
         self,
         file_path: str,
         title: Optional[str] = None,
         project_name: Optional[str] = None,
+        existing_file_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Uploads a local presentation file (.pptx, .ppt, or .odp) to Google Drive via
@@ -3075,36 +3211,17 @@ class OAuthManager:
 
         presentation_title = (title or "").strip() or os.path.splitext(os.path.basename(abs_path))[0]
         folder_id, drive_folder_path = self._resolve_aether_drive_folder("pptx", headers, project_name=project_name)
-        metadata: Dict[str, Any] = {
-            "name": presentation_title,
-            "mimeType": "application/vnd.google-apps.presentation",
-        }
-        if folder_id:
-            metadata["parents"] = [folder_id]
-        boundary = f"aether_pptx_{secrets.token_hex(16)}"
-        meta_json = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
-
-        body_bytes = (
-            f"--{boundary}\r\n"
-            f"Content-Type: application/json; charset=UTF-8\r\n\r\n"
-        ).encode("utf-8") + meta_json + (
-            f"\r\n--{boundary}\r\n"
-            f"Content-Type: {source_mime}\r\n\r\n"
-        ).encode("utf-8") + file_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
-
-        req_headers = dict(headers)
-        req_headers["Content-Type"] = f"multipart/related; boundary={boundary}"
 
         try:
-            r = requests.post(
-                "https://www.googleapis.com/upload/drive/v3/files",
-                headers=req_headers,
-                params={
-                    "uploadType": "multipart",
-                    "fields": "id,name,webViewLink,mimeType",
-                },
-                data=body_bytes,
-                timeout=60,
+            r, was_updated = self._upload_or_update_google_workspace_file(
+                file_bytes=file_bytes,
+                source_mime=source_mime,
+                target_mime="application/vnd.google-apps.presentation",
+                title=presentation_title,
+                folder_id=folder_id,
+                headers=headers,
+                existing_file_id=existing_file_id,
+                boundary_prefix="aether_pptx",
             )
             if r.status_code in (401, 403):
                 err_text = r.text[:400]
@@ -3147,19 +3264,33 @@ class OAuthManager:
                 slides_url = f"https://docs.google.com/presentation/d/{file_id}/edit"
             resolved_name = str(payload.get("name") or presentation_title).strip()
 
-            logger.info(f"[OAUTH] Uploaded '{resolved_name}' to Google Slides in '{drive_folder_path}' (id={file_id})")
+            try:
+                from core.document_viewer import record_drive_sync_for_path
+                record_drive_sync_for_path(
+                    abs_path,
+                    drive_file_id=file_id,
+                    drive_url=slides_url,
+                    drive_folder=drive_folder_path,
+                    drive_title=resolved_name,
+                )
+            except Exception as ledger_err:
+                logger.debug(f"[OAUTH] Drive sync ledger update skipped: {ledger_err}")
+
+            verb = "Updated" if was_updated else "Uploaded"
+            logger.info(f"[OAUTH] {verb} '{resolved_name}' in Google Slides ('{drive_folder_path}', id={file_id})")
             return {
                 "status": "success",
                 "success": True,
                 "provider": "google",
                 "file_id": file_id,
+                "updated": bool(was_updated),
                 "title": resolved_name,
                 "drive_folder": drive_folder_path,
                 "slides_url": slides_url,
                 "web_view_link": slides_url,
                 "local_file_path": abs_path,
                 "message": (
-                    f"Uploaded '{resolved_name}' to Google Drive ({drive_folder_path}) and converted it to Google Slides: {slides_url}"
+                    f"{verb} '{resolved_name}' in Google Drive ({drive_folder_path}) as Google Slides: {slides_url}"
                 ),
             }
         except Exception as e:
@@ -3177,6 +3308,7 @@ class OAuthManager:
         title: Optional[str] = None,
         project_name: Optional[str] = None,
         folder_category: Optional[str] = None,
+        existing_file_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Uploads a local document/handout file (.docx, .doc, .odt, .rtf) to Google Drive via
@@ -3272,36 +3404,17 @@ class OAuthManager:
         )
         default_sub = "dossiers" if is_dossier else "docs"
         folder_id, drive_folder_path = self._resolve_aether_drive_folder(default_sub, headers, project_name=project_name)
-        metadata: Dict[str, Any] = {
-            "name": doc_title,
-            "mimeType": "application/vnd.google-apps.document",
-        }
-        if folder_id:
-            metadata["parents"] = [folder_id]
-        boundary = f"aether_docx_{secrets.token_hex(16)}"
-        meta_json = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
-
-        body_bytes = (
-            f"--{boundary}\r\n"
-            f"Content-Type: application/json; charset=UTF-8\r\n\r\n"
-        ).encode("utf-8") + meta_json + (
-            f"\r\n--{boundary}\r\n"
-            f"Content-Type: {source_mime}\r\n\r\n"
-        ).encode("utf-8") + file_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
-
-        req_headers = dict(headers)
-        req_headers["Content-Type"] = f"multipart/related; boundary={boundary}"
 
         try:
-            r = requests.post(
-                "https://www.googleapis.com/upload/drive/v3/files",
-                headers=req_headers,
-                params={
-                    "uploadType": "multipart",
-                    "fields": "id,name,webViewLink,mimeType",
-                },
-                data=body_bytes,
-                timeout=60,
+            r, was_updated = self._upload_or_update_google_workspace_file(
+                file_bytes=file_bytes,
+                source_mime=source_mime,
+                target_mime="application/vnd.google-apps.document",
+                title=doc_title,
+                folder_id=folder_id,
+                headers=headers,
+                existing_file_id=existing_file_id,
+                boundary_prefix="aether_docx",
             )
             if r.status_code in (401, 403):
                 err_text = r.text[:400]
@@ -3344,19 +3457,33 @@ class OAuthManager:
                 docs_url = f"https://docs.google.com/document/d/{file_id}/edit"
             resolved_name = str(payload.get("name") or doc_title).strip()
 
-            logger.info(f"[OAUTH] Uploaded '{resolved_name}' to Google Docs in '{drive_folder_path}' (id={file_id})")
+            try:
+                from core.document_viewer import record_drive_sync_for_path
+                record_drive_sync_for_path(
+                    abs_path,
+                    drive_file_id=file_id,
+                    drive_url=docs_url,
+                    drive_folder=drive_folder_path,
+                    drive_title=resolved_name,
+                )
+            except Exception as ledger_err:
+                logger.debug(f"[OAUTH] Drive sync ledger update skipped: {ledger_err}")
+
+            verb = "Updated" if was_updated else "Uploaded"
+            logger.info(f"[OAUTH] {verb} '{resolved_name}' in Google Docs ('{drive_folder_path}', id={file_id})")
             return {
                 "status": "success",
                 "success": True,
                 "provider": "google",
                 "file_id": file_id,
+                "updated": bool(was_updated),
                 "title": resolved_name,
                 "drive_folder": drive_folder_path,
                 "docs_url": docs_url,
                 "web_view_link": docs_url,
                 "local_file_path": abs_path,
                 "message": (
-                    f"Uploaded '{resolved_name}' to Google Drive ({drive_folder_path}) and converted it to Google Docs: {docs_url}"
+                    f"{verb} '{resolved_name}' in Google Drive ({drive_folder_path}) as Google Docs: {docs_url}"
                 ),
             }
         except Exception as e:
@@ -3373,6 +3500,7 @@ class OAuthManager:
         file_path: str,
         title: Optional[str] = None,
         project_name: Optional[str] = None,
+        existing_file_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Uploads a local spreadsheet (.xlsx, .xlsm, .xls, .ods, .csv — by default under data/xlsx/)
@@ -3448,26 +3576,16 @@ class OAuthManager:
 
         sheet_title = (title or "").strip() or os.path.splitext(os.path.basename(abs_path))[0]
         folder_id, drive_folder_path = self._resolve_aether_drive_folder("xlsx", headers, project_name=project_name)
-        metadata: Dict[str, Any] = {"name": sheet_title, "mimeType": "application/vnd.google-apps.spreadsheet"}
-        if folder_id:
-            metadata["parents"] = [folder_id]
-        boundary = f"aether_xlsx_{secrets.token_hex(16)}"
-        meta_json = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
-        body_bytes = (
-            f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
-        ).encode("utf-8") + meta_json + (
-            f"\r\n--{boundary}\r\nContent-Type: {source_mime}\r\n\r\n"
-        ).encode("utf-8") + file_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
-
-        req_headers = dict(headers)
-        req_headers["Content-Type"] = f"multipart/related; boundary={boundary}"
         try:
-            r = requests.post(
-                "https://www.googleapis.com/upload/drive/v3/files",
-                headers=req_headers,
-                params={"uploadType": "multipart", "fields": "id,name,webViewLink,mimeType"},
-                data=body_bytes,
-                timeout=60,
+            r, was_updated = self._upload_or_update_google_workspace_file(
+                file_bytes=file_bytes,
+                source_mime=source_mime,
+                target_mime="application/vnd.google-apps.spreadsheet",
+                title=sheet_title,
+                folder_id=folder_id,
+                headers=headers,
+                existing_file_id=existing_file_id,
+                boundary_prefix="aether_xlsx",
             )
             if not r.ok:
                 return {
@@ -3483,18 +3601,33 @@ class OAuthManager:
             if not sheets_url and file_id:
                 sheets_url = f"https://docs.google.com/spreadsheets/d/{file_id}/edit"
             resolved_name = str(payload.get("name") or sheet_title).strip()
-            logger.info(f"[OAUTH] Uploaded '{resolved_name}' to Google Sheets in '{drive_folder_path}' (id={file_id})")
+
+            try:
+                from core.document_viewer import record_drive_sync_for_path
+                record_drive_sync_for_path(
+                    abs_path,
+                    drive_file_id=file_id,
+                    drive_url=sheets_url,
+                    drive_folder=drive_folder_path,
+                    drive_title=resolved_name,
+                )
+            except Exception as ledger_err:
+                logger.debug(f"[OAUTH] Drive sync ledger update skipped: {ledger_err}")
+
+            verb = "Updated" if was_updated else "Uploaded"
+            logger.info(f"[OAUTH] {verb} '{resolved_name}' in Google Sheets ('{drive_folder_path}', id={file_id})")
             return {
                 "status": "success",
                 "success": True,
                 "provider": "google",
                 "file_id": file_id,
+                "updated": bool(was_updated),
                 "title": resolved_name,
                 "drive_folder": drive_folder_path,
                 "sheets_url": sheets_url,
                 "web_view_link": sheets_url,
                 "local_file_path": abs_path,
-                "message": f"Uploaded '{resolved_name}' to Google Drive ({drive_folder_path}) and converted it to Google Sheets: {sheets_url}",
+                "message": f"{verb} '{resolved_name}' in Google Drive ({drive_folder_path}) as Google Sheets: {sheets_url}",
             }
         except Exception as e:
             logger.error(f"[OAUTH] Google Sheets Drive upload failed: {e}")

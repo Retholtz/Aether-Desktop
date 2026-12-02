@@ -40,6 +40,7 @@ class CompanionTunnelManager:
         self._status_message: str = ""
         self._public_url: Optional[str] = None
         self._error: Optional[str] = None
+        self._mode: str = "quick"
 
     @property
     def status(self) -> str:
@@ -62,6 +63,11 @@ class CompanionTunnelManager:
             return self._error
 
     @property
+    def mode(self) -> str:
+        with self._lock:
+            return self._mode
+
+    @property
     def is_running(self) -> bool:
         with self._lock:
             return self._status == "running" and bool(self._public_url)
@@ -69,6 +75,7 @@ class CompanionTunnelManager:
     def get_info(self) -> dict:
         with self._lock:
             return {
+                "mode": self._mode,
                 "status": self._status,
                 "message": self._status_message,
                 "public_url": self._public_url,
@@ -164,6 +171,7 @@ class CompanionTunnelManager:
 
         with self._lock:
             self._stop_event.clear()
+            self._mode = "quick"
             self._status = "starting"
             self._status_message = "Preparing HTTPS tunnel..."
             self._public_url = None
@@ -195,7 +203,6 @@ class CompanionTunnelManager:
                 _set_state("error", "Tunnel unavailable", err=err or "cloudflared unavailable")
                 return
 
-            _set_state("starting", "Establishing encrypted HTTPS tunnel...")
             cmd = [
                 exe_path,
                 "tunnel",
@@ -206,9 +213,172 @@ class CompanionTunnelManager:
                 f"http://127.0.0.1:{int(local_port)}",
             ]
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+            found_url: Optional[str] = None
+            recent_lines = []
+            exit_code = None
+
+            for attempt in range(2):
+                if self._stop_event.is_set():
+                    return
+                if attempt > 0:
+                    _set_state("starting", "Retrying HTTPS tunnel connection...")
+                    if self._stop_event.wait(2.0):
+                        return
+
+                _set_state("starting", "Establishing encrypted HTTPS tunnel...")
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        creationflags=creationflags,
+                    )
+                except Exception as exc:
+                    if attempt == 0:
+                        recent_lines.append(str(exc))
+                        continue
+                    _set_state("error", "Failed to launch tunnel", err=str(exc))
+                    return
+
+                with self._lock:
+                    if self._stop_event.is_set():
+                        self._terminate_proc(proc)
+                        return
+                    self._proc = proc
+
+                recent_lines = []
+                deadline = time.monotonic() + 25.0
+                timed_out = False
+
+                try:
+                    assert proc.stdout is not None
+                    for raw_line in proc.stdout:
+                        if self._stop_event.is_set():
+                            break
+                        line = raw_line.strip()
+                        if line:
+                            recent_lines.append(line)
+                            if len(recent_lines) > 12:
+                                recent_lines.pop(0)
+                        match = TRYCLOUDFLARE_RE.search(line)
+                        if match and not found_url:
+                            found_url = match.group(0).rstrip("/")
+                            logger.info(f"[COMPANION_TUNNEL] HTTPS tunnel active: {found_url}")
+                            _set_state("running", "Encrypted HTTPS tunnel connected", url=found_url)
+                        if not found_url and time.monotonic() > deadline:
+                            timed_out = True
+                            break
+                except Exception as exc:
+                    if self._stop_event.is_set():
+                        return
+                    recent_lines.append(str(exc))
+
+                if self._stop_event.is_set():
+                    return
+
+                if timed_out:
+                    self._terminate_proc(proc)
+                    if attempt == 0:
+                        continue
+                    _set_state("error", "Timed out waiting for tunnel URL", err="Timed out establishing HTTPS tunnel.")
+                    return
+
+                exit_code = proc.poll()
+                if found_url:
+                    break
+                if attempt == 0:
+                    self._terminate_proc(proc)
+                    continue
+
+            if not self._stop_event.is_set():
+                if not found_url:
+                    tail = recent_lines[-1] if recent_lines else f"Exit code {exit_code}"
+                    _set_state("error", "HTTPS tunnel exited unexpectedly", err=tail)
+                else:
+                    _set_state("error", "HTTPS tunnel disconnected", url=None, err=f"Tunnel process exited ({exit_code}).")
+
+        t = threading.Thread(target=_worker, daemon=True, name="Aether-CompanionTunnel")
+        with self._lock:
+            self._worker = t
+        t.start()
+        _notify()
+
+    def start_named_async(
+        self,
+        token: str,
+        public_url: str,
+        on_state_changed: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """
+        Starts a persistent Cloudflare Named Tunnel (`cloudflared tunnel run`) passing the
+        tunnel token exclusively via the `TUNNEL_TOKEN` environment variable (never argv).
+        """
+        self.stop()
+
+        clean_token = str(token or "").strip()
+        clean_url = str(public_url or "").strip().rstrip("/")
+
+        def _notify():
+            if callable(on_state_changed):
+                try:
+                    on_state_changed()
+                except Exception:
+                    pass
+
+        def _set_state(status: str, message: str = "", url: Optional[str] = None, err: Optional[str] = None):
+            with self._lock:
+                self._status = status
+                self._status_message = message
+                if url is not None:
+                    self._public_url = url
+                self._error = err
+            _notify()
+
+        if not clean_token:
+            with self._lock:
+                self._mode = "named"
+            _set_state("error", "Tunnel token not configured", url=clean_url or None, err="Save a Cloudflare Tunnel Token in Settings.")
+            return
+        if not clean_url.lower().startswith("https://"):
+            with self._lock:
+                self._mode = "named"
+            _set_state("error", "Static Public URL invalid", url=None, err="Static Public URL must start with https://")
+            return
+
+        with self._lock:
+            self._stop_event.clear()
+            self._mode = "named"
+            self._status = "starting"
+            self._status_message = "Preparing Named Tunnel..."
+            self._public_url = clean_url
+            self._error = None
+
+        def _worker():
+            exe_path, err = self.ensure_binary(
+                on_status=lambda msg: _set_state("downloading", msg, url=clean_url)
+            )
+            if self._stop_event.is_set():
+                return
+            if err or not exe_path:
+                _set_state("error", "Named Tunnel unavailable", url=clean_url, err=err or "cloudflared unavailable")
+                return
+
+            _set_state("starting", "Connecting Cloudflare Named Tunnel...", url=clean_url)
+            cmd = [
+                exe_path,
+                "tunnel",
+                "--no-autoupdate",
+                "run",
+            ]
+            child_env = {**os.environ, "TUNNEL_TOKEN": clean_token}
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
             try:
                 proc = subprocess.Popen(
                     cmd,
+                    env=child_env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
@@ -217,7 +387,8 @@ class CompanionTunnelManager:
                     creationflags=creationflags,
                 )
             except Exception as exc:
-                _set_state("error", "Failed to launch tunnel", err=str(exc))
+                safe_err = str(exc).replace(clean_token, "[REDACTED]")
+                _set_state("error", "Failed to launch Named Tunnel", url=clean_url, err=safe_err)
                 return
 
             with self._lock:
@@ -226,43 +397,41 @@ class CompanionTunnelManager:
                     return
                 self._proc = proc
 
-            found_url: Optional[str] = None
+            connected_reported = False
             recent_lines = []
-            deadline = time.monotonic() + 25.0
+            start_ts = time.monotonic()
 
             try:
-                assert proc.stdout is not None
-                for raw_line in proc.stdout:
-                    if self._stop_event.is_set():
-                        break
-                    line = raw_line.strip()
-                    if line:
-                        recent_lines.append(line)
-                        if len(recent_lines) > 12:
-                            recent_lines.pop(0)
-                    match = TRYCLOUDFLARE_RE.search(line)
-                    if match and not found_url:
-                        found_url = match.group(0).rstrip("/")
-                        logger.info(f"[COMPANION_TUNNEL] HTTPS tunnel active: {found_url}")
-                        _set_state("running", "Encrypted HTTPS tunnel connected", url=found_url)
-                    if not found_url and time.monotonic() > deadline:
-                        _set_state("error", "Timed out waiting for tunnel URL", err="Timed out establishing HTTPS tunnel.")
-                        self._terminate_proc(proc)
-                        return
+                if proc.stdout is not None:
+                    for raw_line in proc.stdout:
+                        if self._stop_event.is_set():
+                            break
+                        line = raw_line.strip().replace(clean_token, "[REDACTED]")
+                        if line:
+                            recent_lines.append(line)
+                            if len(recent_lines) > 12:
+                                recent_lines.pop(0)
+                        lower = line.lower()
+                        if not connected_reported and (
+                            "registered tunnel connection" in lower
+                            or ("connection" in lower and "registered" in lower)
+                            or (time.monotonic() - start_ts >= 2.5 and proc.poll() is None)
+                        ):
+                            connected_reported = True
+                            logger.info(f"[COMPANION_TUNNEL] Named Tunnel connected: {clean_url}")
+                            _set_state("running", "Cloudflare Named Tunnel connected", url=clean_url)
             except Exception as exc:
                 if not self._stop_event.is_set():
-                    _set_state("error", "Tunnel stream error", err=str(exc))
+                    safe_err = str(exc).replace(clean_token, "[REDACTED]")
+                    _set_state("error", "Named Tunnel stream error", url=clean_url, err=safe_err)
                 return
 
             if not self._stop_event.is_set():
                 code = proc.poll()
-                if not found_url:
-                    tail = recent_lines[-1] if recent_lines else f"Exit code {code}"
-                    _set_state("error", "HTTPS tunnel exited unexpectedly", err=tail)
-                else:
-                    _set_state("error", "HTTPS tunnel disconnected", url=None, err=f"Tunnel process exited ({code}).")
+                tail = recent_lines[-1] if recent_lines else f"Exit code {code}"
+                _set_state("error", "Named Tunnel disconnected", url=clean_url, err=tail)
 
-        t = threading.Thread(target=_worker, daemon=True, name="Aether-CompanionTunnel")
+        t = threading.Thread(target=_worker, daemon=True, name="Aether-CompanionNamedTunnel")
         with self._lock:
             self._worker = t
         t.start()

@@ -48,6 +48,7 @@ from core.user_memory import configure_sqlite_connection, init_memory_db
 logger = get_logger("SyncService")
 
 SYNC_SCHEMA_VERSION = 1
+SYNC_PARENT_FOLDER_NAME = "Aether"
 SYNC_FOLDER_NAME = "Aether_Sync"
 MANIFEST_FILENAME = "sync_manifest.json"
 MAX_PRE_SYNC_BACKUPS = 10
@@ -440,10 +441,14 @@ class GoogleDriveSyncClient:
         self,
         oauth_manager: Any,
         folder_name: str = SYNC_FOLDER_NAME,
+        parent_folder_name: str = SYNC_PARENT_FOLDER_NAME,
         use_appdata: bool = False,
     ):
         self.oauth_manager = oauth_manager
         self.folder_name = folder_name or SYNC_FOLDER_NAME
+        self.parent_folder_name = (
+            SYNC_PARENT_FOLDER_NAME if parent_folder_name is None else str(parent_folder_name).strip()
+        )
         self.use_appdata = bool(use_appdata)
         self._cached_folder_id: Optional[str] = None
 
@@ -458,26 +463,13 @@ class GoogleDriveSyncClient:
     def is_connected(self) -> bool:
         return self._headers() is not None
 
-    def ensure_sync_folder(self) -> Optional[str]:
-        if self.use_appdata:
-            return "appDataFolder"
-        if self._cached_folder_id:
-            return self._cached_folder_id
-        headers = self._headers()
-        if not headers:
-            return None
-        if hasattr(self.oauth_manager, "_ensure_drive_folder_path"):
-            fid = self.oauth_manager._ensure_drive_folder_path([self.folder_name], headers)
-            if fid:
-                self._cached_folder_id = fid
-                return fid
-
-        # Fallback direct Drive v3 lookup/create if minimal OAuth mock is passed
-        escaped = self.folder_name.replace("\\", "\\\\").replace("'", "\\'")
+    def _find_folder_in_parent(self, name: str, parent_id: str, headers: Dict[str, str]) -> Optional[str]:
+        """Finds a non-trashed Drive folder by `name` inside `parent_id`."""
+        escaped = name.replace("\\", "\\\\").replace("'", "\\'")
         q = (
             f"name = '{escaped}' and "
             f"mimeType = 'application/vnd.google-apps.folder' and "
-            f"'root' in parents and trashed = false"
+            f"'{parent_id}' in parents and trashed = false"
         )
         r = requests.get(
             self.FILES_URL,
@@ -488,20 +480,102 @@ class GoogleDriveSyncClient:
         if r.ok and r.content:
             files = (r.json() or {}).get("files") or []
             if files and files[0].get("id"):
-                self._cached_folder_id = str(files[0]["id"])
-                return self._cached_folder_id
+                return str(files[0]["id"])
+        return None
+
+    def _create_folder_in_parent(self, name: str, parent_id: str, headers: Dict[str, str]) -> Optional[str]:
+        """Creates a Drive folder named `name` inside `parent_id`."""
+        payload: Dict[str, Any] = {
+            "name": name,
+            "mimeType": "application/vnd.google-apps.folder",
+        }
+        if parent_id and parent_id != "root":
+            payload["parents"] = [parent_id]
         r_create = requests.post(
             self.FILES_URL,
             headers={**headers, "Content-Type": "application/json; charset=UTF-8"},
             params={"fields": "id,name"},
-            json={"name": self.folder_name, "mimeType": "application/vnd.google-apps.folder"},
+            json=payload,
             timeout=15,
         )
         if r_create.ok and r_create.content:
             fid = str((r_create.json() or {}).get("id") or "").strip()
             if fid:
-                self._cached_folder_id = fid
                 return fid
+        return None
+
+    def ensure_sync_folder(self) -> Optional[str]:
+        """
+        Ensures `Aether/Aether_Sync` exists on Google Drive, migrating any legacy
+        root-level `Aether_Sync` folder into `Aether/` automatically.
+        """
+        if self.use_appdata:
+            return "appDataFolder"
+        if self._cached_folder_id:
+            return self._cached_folder_id
+        headers = self._headers()
+        if not headers:
+            return None
+
+        # 1. Ensure parent folder (`Aether`) exists under My Drive root
+        parent_id = "root"
+        if self.parent_folder_name:
+            if hasattr(self.oauth_manager, "_ensure_drive_folder_path"):
+                parent_id = self.oauth_manager._ensure_drive_folder_path([self.parent_folder_name], headers) or ""
+            if not parent_id or parent_id == "root":
+                parent_id = (
+                    self._find_folder_in_parent(self.parent_folder_name, "root", headers)
+                    or self._create_folder_in_parent(self.parent_folder_name, "root", headers)
+                    or ""
+                )
+            if not parent_id:
+                return None
+
+        # 2. Check for `Aether_Sync` already inside `Aether/`
+        existing_nested = self._find_folder_in_parent(self.folder_name, parent_id, headers)
+        if existing_nested:
+            self._cached_folder_id = existing_nested
+            return existing_nested
+
+        # 3. Auto-migrate a legacy root-level `Aether_Sync` folder into `Aether/`
+        if parent_id != "root":
+            legacy_root_id = self._find_folder_in_parent(self.folder_name, "root", headers)
+            if legacy_root_id:
+                try:
+                    r_move = requests.patch(
+                        f"{self.FILES_URL}/{legacy_root_id}",
+                        headers=headers,
+                        params={
+                            "addParents": parent_id,
+                            "removeParents": "root",
+                            "fields": "id",
+                        },
+                        timeout=15,
+                    )
+                    if r_move.ok:
+                        logger.info(
+                            "[SYNC] Migrated legacy root '%s' folder (%s) into '%s/' (%s).",
+                            self.folder_name,
+                            legacy_root_id,
+                            self.parent_folder_name,
+                            parent_id,
+                        )
+                        self._cached_folder_id = legacy_root_id
+                        return legacy_root_id
+                except Exception as move_err:
+                    logger.warning("[SYNC] Could not migrate legacy root '%s' folder: %s", self.folder_name, move_err)
+
+        # 4. Create `Aether_Sync` inside `Aether/`
+        created_id = None
+        if hasattr(self.oauth_manager, "_ensure_drive_folder_path") and self.parent_folder_name:
+            created_id = self.oauth_manager._ensure_drive_folder_path(
+                [self.parent_folder_name, self.folder_name], headers
+            )
+        if not created_id:
+            created_id = self._create_folder_in_parent(self.folder_name, parent_id, headers)
+        if created_id:
+            self._cached_folder_id = created_id
+            return created_id
         return None
 
     def list_files(self, folder_id: str) -> Dict[str, Dict[str, Any]]:
@@ -583,7 +657,7 @@ class GoogleDriveSyncClient:
 class DriveSyncService:
     """
     Orchestrates conflict-safe Cross-Device Sync between Aether Desktop instances
-    via Google Drive (`Aether_Sync/sync_manifest.json` + portable state bundles).
+    via Google Drive (`Aether/Aether_Sync/sync_manifest.json` + portable state bundles).
     """
 
     def __init__(

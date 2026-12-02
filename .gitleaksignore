@@ -1,0 +1,7 @@
+# Verified false positives: DOM element ID 'chkDiscordIncludeWhitelistDrawer'
+c9d010323d8a023fafe504e0fec580fd5427e2df:Installer/AppFiles/_internal/ui/static/settings.js:discord-client-secret:1080
+f25350003ac7ae831c1506e0a6717b7c0f9573cc:ui/static/settings.js:discord-client-secret:781
+
+# Verified false positives: Unit test dummy fixture 'TEST_API_KEY_123456'
+5198ef023f949ee99e4d63270990ccd4af54fadf:tests/test_steam_gui.py:generic-api-key:39
+5198ef023f949ee99e4d63270990ccd4af54fadf:tests/test_steam_gui.py:generic-api-key:46

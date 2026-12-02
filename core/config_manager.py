@@ -19,6 +19,21 @@ encrypt_secret = protect_secret
 decrypt_secret = unprotect_secret
 from core.startup_manager import set_boot_on_startup
 
+VALID_COMPANION_TTL_HOURS = (6, 12, 24, 168, 720)
+VALID_COMPANION_CONNECTION_MODES = ("lan_only", "cloudflare_quick", "cloudflare_named")
+
+
+def normalize_companion_connection_mode(raw_mode: Any) -> str:
+    """Normalizes legacy and current companion connection_mode values."""
+    val = str(raw_mode or "lan_only").strip().lower()
+    if val in ("lan", "lan_only"):
+        return "lan_only"
+    if val in ("tunnel", "cloudflare_quick"):
+        return "cloudflare_quick"
+    if val in ("cloudflare_named", "named"):
+        return "cloudflare_named"
+    return "lan_only"
+
 
 def apply_startup_configuration(cfg: dict):
     """Synchronizes registry state with stored config value."""
@@ -616,15 +631,31 @@ def sync_config_schema(cfg: Dict[str, Any]) -> Dict[str, Any]:
         cd_port = 8765
     cd_cfg["port"] = cd_port
     raw_pin = str(cd_cfg.get("pin") or "").strip()
-    if len(raw_pin) != 4 or not raw_pin.isdigit():
-        raw_pin = f"{secrets.randbelow(10000):04d}"
+    if len(raw_pin) != 6 or not raw_pin.isdigit():
+        raw_pin = f"{secrets.randbelow(1_000_000):06d}"
     cd_cfg["pin"] = raw_pin
     raw_token = str(cd_cfg.get("session_token") or "").strip()
     if len(raw_token) < 16:
         raw_token = secrets.token_urlsafe(18)[:24]
     cd_cfg["session_token"] = raw_token
-    raw_mode = str(cd_cfg.get("connection_mode") or "lan").strip().lower()
-    cd_cfg["connection_mode"] = raw_mode if raw_mode in ("lan", "tunnel") else "lan"
+    cd_cfg["connection_mode"] = normalize_companion_connection_mode(cd_cfg.get("connection_mode"))
+    raw_named_url = str(cd_cfg.get("named_tunnel_url") or "").strip().rstrip("/")
+    if raw_named_url and not raw_named_url.lower().startswith("https://"):
+        raw_named_url = ""
+    cd_cfg["named_tunnel_url"] = raw_named_url
+    cd_cfg.pop("cloudflare_tunnel_token", None)
+    cd_cfg.pop("tunnel_token", None)
+    try:
+        ttl_hours = int(cd_cfg.get("session_ttl_hours", 168))
+    except (TypeError, ValueError):
+        ttl_hours = 168
+    if ttl_hours not in VALID_COMPANION_TTL_HOURS:
+        ttl_hours = 168
+    cd_cfg["session_ttl_hours"] = ttl_hours
+    cd_cfg["totp_enabled"] = bool(cd_cfg.get("totp_enabled", False))
+    cd_cfg.pop("totp_secret", None)
+    raw_hand = str(cd_cfg.get("mic_handedness") or "right").strip().lower()
+    cd_cfg["mic_handedness"] = raw_hand if raw_hand in ("right", "left") else "right"
 
     # Cross-Device Google Drive Sync (machine-local identity & cursor metadata)
     sync_cfg = cfg.setdefault("sync", {})
@@ -953,6 +984,9 @@ def mask_sensitive_config(config_data: Dict[str, Any]) -> Dict[str, Any]:
     cd_sec = safe_cfg.get("companion_deck")
     if isinstance(cd_sec, dict):
         cd_sec.pop("session_token", None)
+        cd_sec.pop("totp_secret", None)
+        cd_sec.pop("cloudflare_tunnel_token", None)
+        cd_sec.pop("tunnel_token", None)
     return safe_cfg
 
 
@@ -970,6 +1004,10 @@ def save_config_atomic(config_data: dict, config_path: Optional[str] = None):
     if isinstance(clean_data, dict) and isinstance(clean_data.get("api"), dict):
         clean_data["api"].pop("new_api_key", None)
         clean_data["api"].pop("api_key_display", None)
+    if isinstance(clean_data, dict) and isinstance(clean_data.get("companion_deck"), dict):
+        clean_data["companion_deck"].pop("totp_secret", None)
+        clean_data["companion_deck"].pop("cloudflare_tunnel_token", None)
+        clean_data["companion_deck"].pop("tunnel_token", None)
 
     temp_name = None
     try:

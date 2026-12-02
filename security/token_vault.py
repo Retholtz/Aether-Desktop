@@ -188,18 +188,19 @@ class OAuthTokenVault:
     def _read_raw_vault(self) -> Dict[str, Any]:
         with self._lock:
             if not os.path.exists(self.vault_path):
-                return {"providers": {}, "client_configs": {}}
+                return {"providers": {}, "client_configs": {}, "secrets": {}}
             try:
                 with open(self.vault_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 if not isinstance(data, dict):
-                    return {"providers": {}, "client_configs": {}}
+                    return {"providers": {}, "client_configs": {}, "secrets": {}}
                 data.setdefault("providers", {})
                 data.setdefault("client_configs", {})
+                data.setdefault("secrets", {})
                 return data
             except Exception as e:
                 print(f"[WARN] [TOKEN_VAULT] Failed reading vault {self.vault_path}: {e}")
-                return {"providers": {}, "client_configs": {}}
+                return {"providers": {}, "client_configs": {}, "secrets": {}}
 
     def _write_raw_vault(self, data: Dict[str, Any]) -> bool:
         with self._lock:
@@ -432,3 +433,45 @@ class OAuthTokenVault:
                     "smtp_port": p_rec.get("smtp_port") or c_rec.get("smtp_port", 587),
                 }
             return statuses
+
+    def save_secret(self, key: str, plaintext: str) -> bool:
+        """Encrypts and stores an arbitrary secret string under `vault["secrets"][key]`."""
+        secret_key = str(key or "").strip().lower()
+        if not secret_key:
+            return False
+        with self._lock:
+            vault = self._read_raw_vault()
+            enc = _dpapi_encrypt(str(plaintext or ""))
+            if not enc:
+                return False
+            vault.setdefault("secrets", {})[secret_key] = {
+                "value_enc": enc,
+                "updated_at": time.time(),
+            }
+            return self._write_raw_vault(vault)
+
+    def get_secret(self, key: str) -> Optional[str]:
+        """Decrypts and returns a stored secret from `vault["secrets"][key]`, or None."""
+        secret_key = str(key or "").strip().lower()
+        if not secret_key:
+            return None
+        with self._lock:
+            vault = self._read_raw_vault()
+            rec = (vault.get("secrets") or {}).get(secret_key)
+            if not isinstance(rec, dict):
+                return None
+            val = _dpapi_decrypt(rec.get("value_enc", ""))
+            return val if val else None
+
+    def delete_secret(self, key: str) -> bool:
+        """Removes a stored secret from `vault["secrets"][key]` if present."""
+        secret_key = str(key or "").strip().lower()
+        if not secret_key:
+            return True
+        with self._lock:
+            vault = self._read_raw_vault()
+            secrets_map = vault.get("secrets") or {}
+            if secret_key in secrets_map:
+                del secrets_map[secret_key]
+                return self._write_raw_vault(vault)
+            return True

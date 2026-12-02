@@ -2976,7 +2976,7 @@
             </div>
             <div class="card-body">
               <p class="input-hint" style="margin: 0 0 12px 0; line-height: 1.45;">
-                Sync your portable memories, TTRPG campaigns, game profiles, Character Rosters, STT lexicons, and preferences between Desktop &amp; Laptop via <code>Aether_Sync/</code> on Google Drive. API keys, OAuth tokens, audio devices, monitor coordinates, and per-headset VR offsets remain strictly local to each machine.
+                Sync your portable memories, TTRPG campaigns, game profiles, Character Rosters, STT lexicons, and preferences between Desktop &amp; Laptop via <code>Aether/Aether_Sync/</code> on Google Drive. API keys, OAuth tokens, audio devices, monitor coordinates, and per-headset VR offsets remain strictly local to each machine.
               </p>
 
               <div class="settings-grid form-grid">
@@ -3921,12 +3921,38 @@
                 </div>
 
                 <div class="form-group">
-                  <label for="select-companion-mode">Connection Mode</label>
+                  <label for="select-companion-mode">Access Mode</label>
                   <select id="select-companion-mode" class="hud-select">
-                    <option value="lan">Local Wi-Fi (LAN) — Direct local IP</option>
-                    <option value="tunnel">HTTPS Tunnel (Recommended for Wi-Fi 7 / MLO / Isolation) — Works Anywhere</option>
+                    <option value="lan_only">LAN Only — Local Wi-Fi (Direct IP)</option>
+                    <option value="cloudflare_quick">Cloudflare Quick Tunnel — Dynamic URL (Works Anywhere)</option>
+                    <option value="cloudflare_named">Cloudflare Named Tunnel (Static URL)</option>
                   </select>
-                  <span class="input-hint">Use <strong>HTTPS Tunnel</strong> if your router or Wi-Fi 7 MLO blocks direct phone-to-PC Wi-Fi traffic, or to install as a trusted HTTPS PWA with Screen Wake Lock.</span>
+                  <span class="input-hint">Use <strong>Cloudflare Quick Tunnel</strong> for instant zero-config HTTPS, or <strong>Cloudflare Named Tunnel</strong> if you own a custom domain for permanent PWA bookmarks.</span>
+                </div>
+
+                <!-- Cloudflare Named Tunnel Config (visible when mode == cloudflare_named) -->
+                <div id="companion-named-tunnel-panel" style="display: none; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: rgba(15, 23, 42, 0.35); margin-bottom: 6px;">
+                  <div class="form-group" style="margin-bottom: 10px;">
+                    <label for="input-companion-named-url">Static Public URL</label>
+                    <div style="display: flex; gap: 8px; align-items: center;">
+                      <input type="url" id="input-companion-named-url" class="hud-input" placeholder="https://aether.yourdomain.com" style="flex: 1; font-family: var(--font-mono); font-size: 0.8rem;" />
+                      <button type="button" id="btn-companion-save-named-url" class="hud-btn-ghost sm">Save URL</button>
+                    </div>
+                  </div>
+                  <div class="form-group" style="margin-bottom: 8px;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px;">
+                      <label for="input-companion-tunnel-token" style="margin: 0;">Cloudflare Tunnel Token</label>
+                      <span id="companion-tunnel-token-badge" class="step-status-pill pending">Not Set</span>
+                    </div>
+                    <div style="display: flex; gap: 8px; align-items: center;">
+                      <input type="password" id="input-companion-tunnel-token" class="hud-input" placeholder="Paste eyJhIjoi... tunnel token" autocomplete="off" style="flex: 1; font-family: var(--font-mono); font-size: 0.8rem;" />
+                      <button type="button" id="btn-companion-save-tunnel-token" class="hud-btn-ghost sm">Save Token</button>
+                      <button type="button" id="btn-companion-clear-tunnel-token" class="hud-btn-ghost sm" style="display: none; color: #f87171;">Clear</button>
+                    </div>
+                  </div>
+                  <div class="input-hint" style="margin: 0;">
+                    Point your Cloudflare Zero Trust tunnel's public hostname to <code id="companion-named-origin-hint">http://localhost:8765</code>.
+                  </div>
                 </div>
 
                 <div class="grid-row row-double" style="align-items: end; gap: 12px;">
@@ -3935,27 +3961,86 @@
                     <input type="number" id="input-companion-port" class="hud-input" min="1024" max="65535" value="8765" />
                   </div>
                   <div class="form-group">
-                    <button type="button" id="btn-companion-regen" class="hud-btn-ghost">Regenerate PIN / Token</button>
+                    <label for="select-companion-ttl">Session Expiration</label>
+                    <select id="select-companion-ttl" class="hud-select">
+                      <option value="6">6 Hours</option>
+                      <option value="12">12 Hours</option>
+                      <option value="24">24 Hours</option>
+                      <option value="168" selected>7 Days (Default)</option>
+                      <option value="720">30 Days</option>
+                    </select>
                   </div>
                 </div>
 
+                <div class="form-group">
+                  <label for="select-companion-handedness">Phone Mic Button Position</label>
+                  <select id="select-companion-handedness" class="hud-select">
+                    <option value="right">Right-Handed (Bottom Right)</option>
+                    <option value="left">Left-Handed (Bottom Left)</option>
+                  </select>
+                </div>
+
+                <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+                  <button type="button" id="btn-companion-regen" class="hud-btn-ghost sm">Regenerate PIN / Token</button>
+                  <button type="button" id="btn-companion-revoke-sessions" class="hud-btn-ghost sm">🚪 Revoke All Phone Sessions (0 active)</button>
+                </div>
+
                 <div id="companion-details-panel" style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin-top: 8px;">
-                  <div id="companion-qr-container" style="width: 196px; height: 196px; background: #ffffff; border-radius: 10px; padding: 10px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; text-align: center;"></div>
+                  <div style="display: flex; flex-direction: column; align-items: center; gap: 8px; flex-shrink: 0;">
+                    <div id="companion-qr-container" style="display: none; width: 196px; height: 196px; background: #ffffff; border-radius: 10px; padding: 10px; align-items: center; justify-content: center; flex-shrink: 0; text-align: center;"></div>
+                    <div id="companion-qr-hidden-placeholder" style="width: 196px; height: 196px; background: var(--bg-input); border: 1px dashed var(--border-subtle); border-radius: 10px; padding: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--text-dim); font-size: 0.78rem; gap: 6px;">
+                      <span style="font-size: 1.4rem;">🔒</span>
+                      <span>QR Code Hidden</span>
+                      <span style="font-size: 0.7rem; opacity: 0.8;">Prevents accidental exposure on stream</span>
+                    </div>
+                    <button type="button" id="btn-companion-toggle-qr" class="hud-btn-ghost sm" style="width: 196px;">👁️ Show QR Code</button>
+                  </div>
 
                   <div style="flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 10px;">
                     <div class="form-group" style="margin: 0;">
                       <label id="companion-url-label" for="companion-url-display">Direct LAN URL (1-Tap QR Login)</label>
-                      <div style="display: flex; gap: 8px; align-items: center;">
-                        <input type="text" id="companion-url-display" class="hud-input" readonly style="flex: 1; font-family: var(--font-mono); font-size: 0.78rem;" />
+                      <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                        <input type="text" id="companion-url-display" class="hud-input" readonly style="flex: 1; min-width: 160px; font-family: var(--font-mono); font-size: 0.78rem;" />
                         <button type="button" id="btn-companion-copy-url" class="hud-btn-ghost sm">Copy</button>
+                        <button type="button" id="btn-companion-refresh-tunnel" class="hud-btn-ghost sm" style="display: none;">🔄 Refresh Link</button>
                       </div>
                     </div>
 
                     <div class="form-group" style="margin: 0;">
-                      <label>4-Digit PIN (Manual Entry)</label>
+                      <label>6-Digit PIN (Manual Entry)</label>
                       <div style="display: flex; align-items: center; gap: 10px;">
-                        <code id="companion-pin-display" style="font-family: var(--font-mono); font-size: 1.15rem; font-weight: 700; letter-spacing: 0.25em; padding: 4px 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 6px;">----</code>
+                        <code id="companion-pin-display" style="font-family: var(--font-mono); font-size: 1.15rem; font-weight: 700; letter-spacing: 0.22em; padding: 4px 10px; background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: 6px;">------</code>
                         <span id="companion-server-state" class="input-hint" style="margin: 0;">Stopped</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Google Authenticator (TOTP 2FA) Section -->
+                <div id="companion-totp-section" style="margin-top: 10px; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 8px; background: rgba(15, 23, 42, 0.35);">
+                  <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                      <strong style="font-size: 0.86rem;">Google Authenticator (2FA)</strong>
+                      <span id="companion-totp-badge" class="step-status-pill pending">Disabled</span>
+                    </div>
+                    <div style="display: flex; gap: 8px;">
+                      <button type="button" id="btn-companion-totp-enable" class="hud-btn-ghost sm">Enable 2FA</button>
+                      <button type="button" id="btn-companion-totp-disable" class="hud-btn-ghost sm" style="display: none; color: #f87171;">Disable 2FA</button>
+                    </div>
+                  </div>
+
+                  <div id="companion-totp-setup-panel" style="display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-subtle);">
+                    <div style="display: flex; flex-wrap: wrap; gap: 14px; align-items: center;">
+                      <div id="companion-totp-qr" style="width: 204px; height: 204px; background: #ffffff; border-radius: 8px; padding: 10px; display: flex; align-items: center; justify-content: center; flex-shrink: 0;"></div>
+                      <div style="flex: 1; min-width: 210px; display: flex; flex-direction: column; gap: 8px;">
+                        <span class="input-hint" style="margin: 0;">1. Scan this QR code in Google Authenticator (or Authy / 1Password).</span>
+                        <div style="font-size: 0.74rem; color: var(--text-dim);">Manual key: <code id="companion-totp-secret-text" style="user-select: all;"></code></div>
+                        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                          <input type="text" id="input-companion-totp-code" class="hud-input" maxlength="6" inputmode="numeric" placeholder="6-digit code" style="width: 130px; font-family: var(--font-mono); letter-spacing: 0.18em;" />
+                          <button type="button" id="btn-companion-totp-confirm" class="hud-btn-ghost sm">Verify &amp; Enable</button>
+                          <button type="button" id="btn-companion-totp-cancel" class="hud-btn-ghost sm">Cancel</button>
+                        </div>
+                        <div id="companion-totp-error" style="display: none; color: #f87171; font-size: 0.8rem;"></div>
                       </div>
                     </div>
                   </div>
@@ -4174,6 +4259,7 @@
                   <button type="button" class="hud-btn-ghost sm" id="openDossierExternalBtn" title="Open file in default Windows app (Word / PowerPoint / Excel)">↗ OPEN</button>
                   <button type="button" class="hud-btn-ghost sm" id="printDossierBtn" title="Print or Save as PDF">🖨️ PRINT / PDF</button>
                   <button type="button" class="hud-btn-secondary sm" id="syncDocToDriveBtn" title="Upload and organize this file in Google Drive (/Aether/...)">☁️ SYNC TO DRIVE</button>
+                  <button type="button" class="hud-btn-ghost sm hidden" id="openDocInDriveBtn" title="Open synced copy in Google Drive">↗ DRIVE</button>
                   <button type="button" class="hud-btn-ghost sm danger" id="deleteCurrentDossierBtn" title="Delete this document permanently">🗑️ DELETE</button>
                 </div>
               </div>

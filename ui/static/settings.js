@@ -1946,6 +1946,46 @@ if (typeof document !== "undefined") {
   });
 }
 
+let _companionQrVisible = false;
+let _companionQrHideTimer = null;
+let _companionTunnelPollTimer = null;
+let _companionTunnelPollCount = 0;
+
+function stopCompanionTunnelPoll() {
+  clearTimeout(_companionTunnelPollTimer);
+  _companionTunnelPollTimer = null;
+  _companionTunnelPollCount = 0;
+}
+
+function scheduleCompanionTunnelPoll() {
+  clearTimeout(_companionTunnelPollTimer);
+  if (_companionTunnelPollCount >= 15) return;
+  _companionTunnelPollTimer = setTimeout(async () => {
+    _companionTunnelPollCount += 1;
+    await loadCompanionDeckSettings();
+  }, 2000);
+}
+
+function setCompanionQrVisible(visible) {
+  _companionQrVisible = Boolean(visible);
+  clearTimeout(_companionQrHideTimer);
+  _companionQrHideTimer = null;
+
+  const qrEl = document.getElementById('companion-qr-container');
+  const phEl = document.getElementById('companion-qr-hidden-placeholder');
+  const toggleBtn = document.getElementById('btn-companion-toggle-qr');
+
+  if (qrEl) qrEl.style.display = _companionQrVisible ? 'flex' : 'none';
+  if (phEl) phEl.style.display = _companionQrVisible ? 'none' : 'flex';
+  if (toggleBtn) toggleBtn.textContent = _companionQrVisible ? '🙈 Hide QR Code' : '👁️ Show QR Code';
+
+  if (_companionQrVisible) {
+    _companionQrHideTimer = setTimeout(() => {
+      setCompanionQrVisible(false);
+    }, 60000);
+  }
+}
+
 function updateCompanionConnectedCount(count) {
   const badge = document.getElementById('companion-connected-badge');
   if (!badge) return;
@@ -1954,50 +1994,117 @@ function updateCompanionConnectedCount(count) {
   badge.className = `step-status-pill ${n > 0 ? 'done' : 'pending'}`;
 }
 
+function normalizeCompanionModeUi(rawMode) {
+  const v = String(rawMode || 'lan_only').trim().toLowerCase();
+  if (v === 'lan' || v === 'lan_only') return 'lan_only';
+  if (v === 'tunnel' || v === 'cloudflare_quick') return 'cloudflare_quick';
+  if (v === 'named' || v === 'cloudflare_named') return 'cloudflare_named';
+  return 'lan_only';
+}
+
 function renderCompanionDeckStatus(status) {
   if (!status || typeof status !== 'object') return;
   const chk = document.getElementById('chk-companion-enabled');
   const modeSel = document.getElementById('select-companion-mode');
+  const namedPanel = document.getElementById('companion-named-tunnel-panel');
+  const namedUrlInp = document.getElementById('input-companion-named-url');
+  const namedOriginHint = document.getElementById('companion-named-origin-hint');
+  const tokenBadge = document.getElementById('companion-tunnel-token-badge');
+  const clearTokenBtn = document.getElementById('btn-companion-clear-tunnel-token');
   const portInp = document.getElementById('input-companion-port');
+  const ttlSel = document.getElementById('select-companion-ttl');
+  const handSel = document.getElementById('select-companion-handedness');
   const urlLbl = document.getElementById('companion-url-label');
   const urlInp = document.getElementById('companion-url-display');
+  const refreshTunnelBtn = document.getElementById('btn-companion-refresh-tunnel');
   const pinEl = document.getElementById('companion-pin-display');
   const qrEl = document.getElementById('companion-qr-container');
   const stateEl = document.getElementById('companion-server-state');
   const errEl = document.getElementById('companion-error-banner');
   const fwRow = document.getElementById('companion-firewall-row');
+  const revokeBtn = document.getElementById('btn-companion-revoke-sessions');
+  const totpBadge = document.getElementById('companion-totp-badge');
+  const totpEnableBtn = document.getElementById('btn-companion-totp-enable');
+  const totpDisableBtn = document.getElementById('btn-companion-totp-disable');
 
-  const mode = status.connection_mode === 'tunnel' ? 'tunnel' : 'lan';
+  const mode = normalizeCompanionModeUi(status.connection_mode);
+  const isTunnelMode = mode === 'cloudflare_quick' || mode === 'cloudflare_named';
   const tun = (status.tunnel && typeof status.tunnel === 'object') ? status.tunnel : {};
 
   if (chk) chk.checked = Boolean(status.enabled);
   if (modeSel) modeSel.value = mode;
   if (portInp && status.port) portInp.value = String(status.port);
+  if (ttlSel && status.session_ttl_hours) ttlSel.value = String(status.session_ttl_hours);
+  if (handSel && status.mic_handedness) handSel.value = status.mic_handedness === 'left' ? 'left' : 'right';
+  if (refreshTunnelBtn) {
+    refreshTunnelBtn.style.display = (isTunnelMode && status.enabled) ? 'inline-flex' : 'none';
+  }
+  if (isTunnelMode && status.enabled && (!status.url || tun.status === 'starting' || tun.status === 'downloading')) {
+    scheduleCompanionTunnelPoll();
+  } else {
+    stopCompanionTunnelPoll();
+  }
+
+  if (namedPanel) {
+    namedPanel.style.display = mode === 'cloudflare_named' ? 'block' : 'none';
+  }
+  if (namedOriginHint) {
+    namedOriginHint.textContent = `http://localhost:${status.port || 8765}`;
+  }
+  if (namedUrlInp && document.activeElement !== namedUrlInp) {
+    namedUrlInp.value = status.named_tunnel_url || '';
+  }
+  const hasToken = Boolean(status.has_tunnel_token);
+  if (tokenBadge) {
+    tokenBadge.textContent = hasToken ? 'Token Saved (Encrypted)' : 'Not Set';
+    tokenBadge.className = `step-status-pill ${hasToken ? 'done' : 'pending'}`;
+  }
+  if (clearTokenBtn) {
+    clearTokenBtn.style.display = hasToken ? 'inline-flex' : 'none';
+  }
+
   if (urlLbl) {
-    urlLbl.textContent = mode === 'tunnel'
-      ? 'HTTPS Tunnel URL (1-Tap QR Login)'
-      : 'Direct LAN URL (1-Tap QR Login)';
+    urlLbl.textContent = mode === 'cloudflare_named'
+      ? 'Static Named Tunnel URL (1-Tap QR Login)'
+      : (mode === 'cloudflare_quick'
+        ? 'HTTPS Tunnel URL (1-Tap QR Login)'
+        : 'Direct LAN URL (1-Tap QR Login)');
   }
   if (urlInp) {
-    urlInp.value = status.url || (mode === 'tunnel' && status.enabled ? (tun.message || 'Starting HTTPS tunnel...') : '');
+    urlInp.value = status.url || (isTunnelMode && status.enabled ? (tun.message || 'Starting HTTPS tunnel...') : '');
   }
-  if (pinEl) pinEl.textContent = status.pin || '----';
+  if (pinEl) pinEl.textContent = status.pin || '------';
   if (qrEl) {
     if (status.qr_svg) {
       qrEl.innerHTML = status.qr_svg;
-    } else if (mode === 'tunnel' && status.enabled) {
+    } else if (isTunnelMode && status.enabled) {
       qrEl.innerHTML = `<span style="color:#0b0f19;font-size:0.78rem;font-weight:600;padding:8px;">${escapeSettingsHtml(tun.message || 'Starting HTTPS tunnel...')}</span>`;
     } else {
       qrEl.innerHTML = '<span style="color:#64748b;font-size:0.75rem;">QR unavailable</span>';
     }
   }
+  setCompanionQrVisible(_companionQrVisible);
+
+  const activeSessions = Number(status.active_session_count || 0);
+  if (revokeBtn) {
+    revokeBtn.textContent = `🚪 Revoke All Phone Sessions (${activeSessions} active)`;
+  }
+
+  const totpOn = Boolean(status.totp_enabled);
+  if (totpBadge) {
+    totpBadge.textContent = totpOn ? 'Enabled' : 'Disabled';
+    totpBadge.className = `step-status-pill ${totpOn ? 'done' : 'pending'}`;
+  }
+  if (totpEnableBtn) totpEnableBtn.style.display = totpOn ? 'none' : 'inline-flex';
+  if (totpDisableBtn) totpDisableBtn.style.display = totpOn ? 'inline-flex' : 'none';
+
   if (stateEl) {
     if (!status.running) {
       stateEl.textContent = 'Stopped (enable toggle to start)';
       stateEl.style.color = '';
-    } else if (mode === 'tunnel') {
+    } else if (isTunnelMode) {
       if (tun.status === 'running') {
-        stateEl.textContent = 'HTTPS Tunnel Connected';
+        stateEl.textContent = mode === 'cloudflare_named' ? 'Named Tunnel Connected' : 'HTTPS Tunnel Connected';
         stateEl.style.color = '#34d399';
       } else if (tun.status === 'error') {
         stateEl.textContent = 'Tunnel Error';
@@ -2021,7 +2128,7 @@ function renderCompanionDeckStatus(status) {
     }
   }
   if (fwRow) {
-    fwRow.style.display = mode === 'tunnel' ? 'none' : 'flex';
+    fwRow.style.display = isTunnelMode ? 'none' : 'flex';
   }
   const fwStatusEl = document.getElementById('companion-firewall-status');
   const fwBtn = document.getElementById('btn-companion-firewall');
@@ -2052,8 +2159,24 @@ function wireCompanionDeckControls() {
   const chk = document.getElementById('chk-companion-enabled');
   const modeSel = document.getElementById('select-companion-mode');
   const portInp = document.getElementById('input-companion-port');
+  const ttlSel = document.getElementById('select-companion-ttl');
+  const handSel = document.getElementById('select-companion-handedness');
   const regenBtn = document.getElementById('btn-companion-regen');
   const copyBtn = document.getElementById('btn-companion-copy-url');
+  const refreshTunnelBtn = document.getElementById('btn-companion-refresh-tunnel');
+  const toggleQrBtn = document.getElementById('btn-companion-toggle-qr');
+  const revokeBtn = document.getElementById('btn-companion-revoke-sessions');
+  const totpEnableBtn = document.getElementById('btn-companion-totp-enable');
+  const totpDisableBtn = document.getElementById('btn-companion-totp-disable');
+  const totpSetupPanel = document.getElementById('companion-totp-setup-panel');
+  const totpQrEl = document.getElementById('companion-totp-qr');
+  const totpSecretEl = document.getElementById('companion-totp-secret-text');
+  const totpCodeInp = document.getElementById('input-companion-totp-code');
+  const totpConfirmBtn = document.getElementById('btn-companion-totp-confirm');
+  const totpCancelBtn = document.getElementById('btn-companion-totp-cancel');
+  const totpErrEl = document.getElementById('companion-totp-error');
+
+  setCompanionQrVisible(false);
 
   const applyCompanionConfig = async () => {
     if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.set_companion_deck_enabled) return;
@@ -2075,7 +2198,61 @@ function wireCompanionDeckControls() {
 
   if (modeSel && modeSel.dataset.wired !== "true") {
     modeSel.dataset.wired = "true";
-    modeSel.addEventListener("change", applyCompanionConfig);
+    modeSel.addEventListener("change", async () => {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.set_companion_connection_mode) {
+        const res = await window.pywebview.api.set_companion_connection_mode(modeSel.value);
+        if (res && res.status) renderCompanionDeckStatus(res.status);
+        return;
+      }
+      await applyCompanionConfig();
+    });
+  }
+
+  const namedUrlInp = document.getElementById('input-companion-named-url');
+  const saveNamedUrlBtn = document.getElementById('btn-companion-save-named-url');
+  const saveNamedUrl = async () => {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.set_companion_connection_mode) return;
+    const urlVal = namedUrlInp ? namedUrlInp.value.trim() : '';
+    const res = await window.pywebview.api.set_companion_connection_mode('cloudflare_named', urlVal);
+    if (res && res.status) renderCompanionDeckStatus(res.status);
+    if (res && res.success === false) {
+      const errEl = document.getElementById('companion-error-banner');
+      if (errEl) {
+        errEl.textContent = res.error || 'Invalid URL';
+        errEl.style.display = 'block';
+      }
+    }
+  };
+  if (saveNamedUrlBtn && saveNamedUrlBtn.dataset.wired !== "true") {
+    saveNamedUrlBtn.dataset.wired = "true";
+    saveNamedUrlBtn.addEventListener("click", saveNamedUrl);
+  }
+  if (namedUrlInp && namedUrlInp.dataset.wired !== "true") {
+    namedUrlInp.dataset.wired = "true";
+    namedUrlInp.addEventListener("change", saveNamedUrl);
+  }
+
+  const tunnelTokInp = document.getElementById('input-companion-tunnel-token');
+  const saveTunnelTokBtn = document.getElementById('btn-companion-save-tunnel-token');
+  const clearTunnelTokBtn = document.getElementById('btn-companion-clear-tunnel-token');
+  if (saveTunnelTokBtn && saveTunnelTokBtn.dataset.wired !== "true") {
+    saveTunnelTokBtn.dataset.wired = "true";
+    saveTunnelTokBtn.addEventListener("click", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.save_companion_tunnel_token) return;
+      const tokVal = tunnelTokInp ? tunnelTokInp.value.trim() : '';
+      if (!tokVal) return;
+      const res = await window.pywebview.api.save_companion_tunnel_token(tokVal);
+      if (res && res.success && tunnelTokInp) tunnelTokInp.value = '';
+      if (res && res.status) renderCompanionDeckStatus(res.status);
+    });
+  }
+  if (clearTunnelTokBtn && clearTunnelTokBtn.dataset.wired !== "true") {
+    clearTunnelTokBtn.dataset.wired = "true";
+    clearTunnelTokBtn.addEventListener("click", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.clear_companion_tunnel_token) return;
+      const res = await window.pywebview.api.clear_companion_tunnel_token();
+      if (res && res.status) renderCompanionDeckStatus(res.status);
+    });
   }
 
   if (portInp && portInp.dataset.wired !== "true") {
@@ -2087,12 +2264,130 @@ function wireCompanionDeckControls() {
     });
   }
 
+  if (ttlSel && ttlSel.dataset.wired !== "true") {
+    ttlSel.dataset.wired = "true";
+    ttlSel.addEventListener("change", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.set_companion_session_ttl) return;
+      const hours = parseInt(ttlSel.value, 10);
+      if (!Number.isFinite(hours)) return;
+      const res = await window.pywebview.api.set_companion_session_ttl(hours);
+      if (res && res.status) renderCompanionDeckStatus(res.status);
+    });
+  }
+
+  if (handSel && handSel.dataset.wired !== "true") {
+    handSel.dataset.wired = "true";
+    handSel.addEventListener("change", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.set_companion_mic_handedness) return;
+      const res = await window.pywebview.api.set_companion_mic_handedness(handSel.value);
+      if (res && res.status) renderCompanionDeckStatus(res.status);
+    });
+  }
+
+  if (refreshTunnelBtn && refreshTunnelBtn.dataset.wired !== "true") {
+    refreshTunnelBtn.dataset.wired = "true";
+    refreshTunnelBtn.addEventListener("click", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.refresh_companion_tunnel) return;
+      refreshTunnelBtn.disabled = true;
+      const origText = refreshTunnelBtn.textContent;
+      refreshTunnelBtn.textContent = 'Refreshing...';
+      _companionTunnelPollCount = 0;
+      try {
+        const res = await window.pywebview.api.refresh_companion_tunnel();
+        if (res && res.status) renderCompanionDeckStatus(res.status);
+      } finally {
+        refreshTunnelBtn.disabled = false;
+        refreshTunnelBtn.textContent = origText;
+      }
+    });
+  }
+
+  if (toggleQrBtn && toggleQrBtn.dataset.wired !== "true") {
+    toggleQrBtn.dataset.wired = "true";
+    toggleQrBtn.addEventListener("click", () => {
+      setCompanionQrVisible(!_companionQrVisible);
+    });
+    // Auto-hide QR on tab switch or window backgrounding
+    document.addEventListener("click", (ev) => {
+      if (!_companionQrVisible) return;
+      const target = ev.target;
+      if (target && target.closest && target.closest('.nav-btn, .tab-btn, .settings-nav-item, [data-tab]')) {
+        setCompanionQrVisible(false);
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden" && _companionQrVisible) {
+        setCompanionQrVisible(false);
+      }
+    });
+  }
+
   if (regenBtn && regenBtn.dataset.wired !== "true") {
     regenBtn.dataset.wired = "true";
     regenBtn.addEventListener("click", async () => {
       if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.regenerate_companion_deck_auth) return;
       const status = await window.pywebview.api.regenerate_companion_deck_auth();
       renderCompanionDeckStatus(status);
+    });
+  }
+
+  if (revokeBtn && revokeBtn.dataset.wired !== "true") {
+    revokeBtn.dataset.wired = "true";
+    revokeBtn.addEventListener("click", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.revoke_all_companion_sessions) return;
+      const res = await window.pywebview.api.revoke_all_companion_sessions();
+      if (res && res.status) renderCompanionDeckStatus(res.status);
+    });
+  }
+
+  if (totpEnableBtn && totpEnableBtn.dataset.wired !== "true") {
+    totpEnableBtn.dataset.wired = "true";
+    totpEnableBtn.addEventListener("click", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.init_companion_totp_setup) return;
+      if (totpErrEl) totpErrEl.style.display = 'none';
+      const res = await window.pywebview.api.init_companion_totp_setup();
+      if (!res || !res.success) return;
+      if (totpQrEl) totpQrEl.innerHTML = res.qr_svg || '';
+      if (totpSecretEl) totpSecretEl.textContent = res.secret || '';
+      if (totpCodeInp) totpCodeInp.value = '';
+      if (totpSetupPanel) totpSetupPanel.style.display = 'block';
+    });
+  }
+
+  if (totpConfirmBtn && totpConfirmBtn.dataset.wired !== "true") {
+    totpConfirmBtn.dataset.wired = "true";
+    totpConfirmBtn.addEventListener("click", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.confirm_companion_totp_setup) return;
+      const code = (totpCodeInp ? totpCodeInp.value : '').trim();
+      const res = await window.pywebview.api.confirm_companion_totp_setup(code);
+      if (res && res.success) {
+        if (totpSetupPanel) totpSetupPanel.style.display = 'none';
+        if (totpCodeInp) totpCodeInp.value = '';
+        if (totpErrEl) totpErrEl.style.display = 'none';
+        if (res.status) renderCompanionDeckStatus(res.status);
+      } else if (totpErrEl) {
+        totpErrEl.textContent = (res && res.error) || 'Invalid 6-digit code.';
+        totpErrEl.style.display = 'block';
+      }
+    });
+  }
+
+  if (totpCancelBtn && totpCancelBtn.dataset.wired !== "true") {
+    totpCancelBtn.dataset.wired = "true";
+    totpCancelBtn.addEventListener("click", () => {
+      if (totpSetupPanel) totpSetupPanel.style.display = 'none';
+      if (totpCodeInp) totpCodeInp.value = '';
+      if (totpErrEl) totpErrEl.style.display = 'none';
+    });
+  }
+
+  if (totpDisableBtn && totpDisableBtn.dataset.wired !== "true") {
+    totpDisableBtn.dataset.wired = "true";
+    totpDisableBtn.addEventListener("click", async () => {
+      if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.disable_companion_totp) return;
+      const res = await window.pywebview.api.disable_companion_totp();
+      if (totpSetupPanel) totpSetupPanel.style.display = 'none';
+      if (res && res.status) renderCompanionDeckStatus(res.status);
     });
   }
 

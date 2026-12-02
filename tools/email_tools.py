@@ -161,6 +161,7 @@ def upload_pptx_to_google_slides(
     browser_app: str = "chrome",
     lecture_spec_path: str = "",
     project_name: str = "",
+    existing_file_id: str = "",
 ) -> Dict[str, Any]:
     """
     Uploads a local .pptx/.ppt/.odp presentation to Google Drive and converts it natively
@@ -191,6 +192,7 @@ def upload_pptx_to_google_slides(
         file_path=file_path,
         title=title or None,
         project_name=project_name or None,
+        existing_file_id=existing_file_id or None,
     )
     if res.get("success") and open_in_browser and res.get("slides_url"):
         try:
@@ -211,6 +213,7 @@ def upload_docx_to_google_docs(
     lecture_spec_path: str = "",
     project_name: str = "",
     folder_category: str = "",
+    existing_file_id: str = "",
 ) -> Dict[str, Any]:
     """
     Uploads a local .docx/.doc/.odt/.rtf document or handout to Google Drive and converts it
@@ -242,6 +245,7 @@ def upload_docx_to_google_docs(
         title=title or None,
         project_name=project_name or None,
         folder_category=folder_category or None,
+        existing_file_id=existing_file_id or None,
     )
     if res.get("success") and open_in_browser and res.get("docs_url"):
         try:
@@ -260,6 +264,7 @@ def upload_xlsx_to_google_sheets(
     open_in_browser: bool = True,
     browser_app: str = "chrome",
     project_name: str = "",
+    existing_file_id: str = "",
 ) -> Dict[str, Any]:
     """
     Uploads a local spreadsheet (.xlsx, .xlsm, .xls, .ods, .csv — by default saved in data/xlsx/)
@@ -271,6 +276,7 @@ def upload_xlsx_to_google_sheets(
         file_path=file_path,
         title=title or None,
         project_name=project_name or None,
+        existing_file_id=existing_file_id or None,
     )
     if res.get("success") and open_in_browser and res.get("sheets_url"):
         try:

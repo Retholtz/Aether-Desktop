@@ -3651,6 +3651,92 @@ class AetherEngine:
         from core.config import save_settings
         save_settings(self.settings)
 
+    def set_companion_server(self, server: Any) -> None:
+        """Links the LAN/Tunnel CompanionServer for phone-side TTS streaming."""
+        self._companion_server = server
+
+    def _has_phone_tts_active(self) -> bool:
+        srv = getattr(self, "_companion_server", None)
+        return bool(
+            srv is not None
+            and callable(getattr(srv, "has_active_phone_tts", None))
+            and srv.has_active_phone_tts()
+        )
+
+    def _notify_companion_tts_flush(self) -> None:
+        self._phone_tts_utterance_active = False
+        srv = getattr(self, "_companion_server", None)
+        if srv is not None and callable(getattr(srv, "broadcast_tts_control", None)):
+            srv.broadcast_tts_control("tts_flush", all_clients=True)
+
+    def _emit_tts_pcm_chunk(self, chunk: bytes, sample_rate: int = 24000) -> bool:
+        """
+        Routes synthesized 24 kHz 16-bit mono PCM either to opted-in Companion phone(s)
+        (muting desktop speakers) or normally to the desktop audio output.
+        Returns True if routed to phone, False if played on desktop.
+        """
+        if not chunk:
+            return False
+        srv = getattr(self, "_companion_server", None)
+        if (
+            srv is not None
+            and callable(getattr(srv, "has_active_phone_tts", None))
+            and srv.has_active_phone_tts()
+        ):
+            if not getattr(self, "_phone_tts_utterance_active", False):
+                self._phone_tts_utterance_active = True
+                if callable(getattr(srv, "broadcast_tts_control", None)):
+                    srv.broadcast_tts_control("tts_start", sample_rate=sample_rate)
+            srv.stream_tts_pcm(chunk)
+            return True
+
+        if getattr(self, "_phone_tts_utterance_active", False):
+            self._phone_tts_utterance_active = False
+            if srv is not None and callable(getattr(srv, "broadcast_tts_control", None)):
+                srv.broadcast_tts_control("tts_end", all_clients=True)
+
+        if hasattr(self, "audio_player") and self.audio_player:
+            self.audio_player.enqueue_chunk(chunk)
+        if self.audio:
+            self.audio.write_output_chunk(chunk)
+        return False
+
+    def _finish_tts_output(self) -> None:
+        """Flushes desktop audio output or emits tts_end to Companion phone clients."""
+        if getattr(self, "_phone_tts_utterance_active", False):
+            self._phone_tts_utterance_active = False
+            srv = getattr(self, "_companion_server", None)
+            if srv is not None and callable(getattr(srv, "broadcast_tts_control", None)):
+                srv.broadcast_tts_control("tts_end", all_clients=True)
+        if self.audio:
+            self.audio.flush_output()
+
+    def stop_playback(self) -> None:
+        """Stops desktop/phone TTS playback immediately and cancels active generation."""
+        self._kill_playback_flag = True
+        if hasattr(self, "_playback_cancel_event") and self._playback_cancel_event:
+            self._playback_cancel_event.set()
+        if hasattr(self, "audio_player") and self.audio_player:
+            self.audio_player.trigger_barge_in()
+        if self.audio:
+            self.audio.kill_output()
+        self.is_speaking = False
+        self._is_transcribing = False
+        try:
+            self._cancel_active_live_stream_turn()
+        except Exception:
+            pass
+        self._notify_companion_tts_flush()
+        try:
+            cfg = self.config_getter() if callable(self.config_getter) else {}
+            agent_name = ((cfg or {}).get("api", {}).get("agent_name") or "Aether").strip() or "Aether"
+            if self.is_on_demand_mode():
+                self.notify("status", {"state": "standby", "message": f"{agent_name} is ready (Push-to-Talk)."})
+            else:
+                self.notify("status", {"state": "listening", "message": f"{agent_name} is listening..."})
+        except Exception:
+            pass
+
     def kill_audio(self):
         """Immediately halts audio playback, cancels in-flight synthesis, and purges all output buffers."""
         self._kill_playback_flag = True
@@ -3662,6 +3748,7 @@ class AetherEngine:
             self.audio.kill_output()
         self.is_speaking = False
         self._is_transcribing = False
+        self._notify_companion_tts_flush()
         self.notify("status", {"state": "listening", "message": "Playback killed."})
         self.notify("chat_event", {
             "type": "system",
@@ -3688,8 +3775,9 @@ class AetherEngine:
             if hasattr(self, "_playback_cancel_event") and self._playback_cancel_event:
                 self._playback_cancel_event.set()
 
-            # 2. Reset engine speaker flags
+            # 2. Reset engine speaker flags & flush phone audio
             self.is_speaking = False
+            self._notify_companion_tts_flush()
 
             # 3. Inform upstream Gemini Live websocket to cancel generation
             self._cancel_active_live_stream_turn()
@@ -3914,6 +4002,84 @@ class AetherEngine:
             except Exception as e:
                 logger.warning(f"[ENGINE] Failed to send live audio buffer: {e}")
         return ""
+
+    async def handle_remote_voice_wav(self, wav_bytes: bytes) -> bool:
+        """
+        Ingests a 16 kHz 16-bit mono WAV clip sent from the Mobile Companion Deck.
+        Enqueues directly into `self.audio.utterance_queue` when Modular or Local
+        Game PTT consumers are active, and falls back to local/cloud STT +
+        `send_text()` when in Live open-mic/standby or idle states.
+        """
+        if not wav_bytes or len(wav_bytes) < 1000:
+            return False
+
+        is_modular = getattr(self, "_active_pipeline_mode", None) == "modular"
+        is_local_game_ptt = (
+            self._should_use_local_game_stt(require_ptt=True)
+            if hasattr(self, "_should_use_local_game_stt")
+            else False
+        )
+
+        audio = getattr(self, "audio", None)
+        uqueue = getattr(audio, "utterance_queue", None) if audio is not None else None
+        if self.is_running and audio is not None and uqueue is not None and (is_modular or is_local_game_ptt):
+            try:
+                audio._last_utterance_was_ptt = True
+                if is_modular and getattr(audio, "wake_detector", None) is not None:
+                    if audio.wake_detector.state == AudioGateState.IDLE_LISTENING:
+                        audio.wake_detector.transition_to_active()
+                await uqueue.put(wav_bytes)
+                return True
+            except Exception as exc:
+                logger.warning(f"[ENGINE] Remote WAV enqueue failed: {exc}")
+
+        # Fallback path (Live open-mic/standby or engine not yet running)
+        transcript = ""
+        try:
+            from core.local_stt import LocalGameSTT, get_local_game_stt
+            loc_engine = get_local_game_stt()
+            transcript, _ = await asyncio.to_thread(loc_engine.transcribe_wav_bytes, wav_bytes)
+            transcript = (transcript or "").strip()
+            if transcript and hasattr(self, "_apply_active_game_stt_corrections"):
+                transcript = self._apply_active_game_stt_corrections(transcript)
+        except Exception as loc_err:
+            logger.debug(f"[ENGINE] Remote voice local STT error: {loc_err}")
+
+        if not transcript:
+            try:
+                from core.local_stt import LocalGameSTT
+                peak_rms = LocalGameSTT.wav_peak_rms(wav_bytes)
+                cli = getattr(self, "client", None) or getattr(self, "genai_client", None)
+                if cli is not None and peak_rms >= 0.008 and len(wav_bytes) >= 4000:
+                    stt_model = self._get_tier1_fast_model(prefer_fast=True)
+                    fb_resp = await asyncio.to_thread(
+                        cli.models.generate_content,
+                        model=stt_model,
+                        contents=[
+                            types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
+                            "Transcribe only the user's spoken words verbatim. Output nothing if silent.",
+                        ],
+                        config=types.GenerateContentConfig(temperature=0.0, max_output_tokens=160),
+                    )
+                    transcript = (getattr(fb_resp, "text", "") or "").strip()
+            except Exception as fb_err:
+                logger.warning(f"[ENGINE] Remote voice cloud STT fallback failed: {fb_err}")
+
+        if not transcript:
+            return False
+
+        cfg = self.config_getter() if callable(getattr(self, "config_getter", None)) else {}
+        agent_name = str((cfg.get("api") or {}).get("agent_name") or cfg.get("agent_name") or "Aether").strip() or "Aether"
+        if getattr(self, "game_engine", None) and getattr(self, "game_mgr", None) and getattr(self.game_mgr, "game_mode_enabled", False):
+            try:
+                intercept = await self.game_engine.intercept_voice_turn_async(transcript, agent_name=agent_name)
+                if intercept.handled and intercept.action_type != "game_telemetry_pop":
+                    return True
+            except Exception as exc:
+                logger.debug(f"[ENGINE] Remote voice game intercept error: {exc}")
+
+        await self.send_text(transcript)
+        return True
 
     def _send_multimodal_turn(self, tool_response: dict):
         """
@@ -4711,10 +4877,7 @@ class AetherEngine:
                                     scaler = getattr(self, "_live_wsola_scaler", None)
                                     out_chunk = scaler.process(chunk_bytes) if scaler is not None else chunk_bytes
                                     if out_chunk:
-                                        if hasattr(self, "audio_player") and self.audio_player:
-                                            self.audio_player.enqueue_chunk(out_chunk)
-                                        if self.audio:
-                                            self.audio.write_output_chunk(out_chunk)
+                                        self._emit_tts_pcm_chunk(out_chunk)
                                     self.notify("status", {"state": "speaking", "message": f"{agent_name} is speaking..."})
 
                             text_part = getattr(part, "text", None)
@@ -4789,10 +4952,7 @@ class AetherEngine:
                         if scaler is not None and not self._kill_playback_flag and not was_suppressed:
                             tail_pcm = scaler.flush()
                             if tail_pcm:
-                                if hasattr(self, "audio_player") and self.audio_player:
-                                    self.audio_player.enqueue_chunk(tail_pcm)
-                                if self.audio:
-                                    self.audio.write_output_chunk(tail_pcm)
+                                self._emit_tts_pcm_chunk(tail_pcm)
                         self._kill_playback_flag = False
                         # Finalize user speech if not already finalized
                         clean_user_speech = self.current_user_speech.strip()
@@ -4871,9 +5031,8 @@ class AetherEngine:
                         except Exception:
                             pass
 
-                        # Wait for hardware buffer to drain
-                        if self.audio:
-                            self.audio.flush_output()
+                        # Wait for hardware buffer to drain / end phone TTS utterance
+                        self._finish_tts_output()
                         wait_count = 0
                         while (
                             self.audio
@@ -5427,8 +5586,8 @@ class AetherEngine:
 
                     def _on_briefing_chunk(chunk: bytes):
                         if not self._kill_playback_flag and not stop_briefing_event.is_set():
-                            if chunk and self.audio and self.is_running:
-                                self.audio.write_output_chunk(chunk)
+                            if chunk and self.is_running and (self.audio or self._has_phone_tts_active()):
+                                self._emit_tts_pcm_chunk(chunk)
 
                     self.notify("status", {
                         "state": "speaking",
@@ -5447,8 +5606,7 @@ class AetherEngine:
                             voice_accent=voice_accent,
                             voice_speed=voice_speed
                         )
-                        if self.audio:
-                            self.audio.flush_output()
+                        self._finish_tts_output()
                         while self.audio and not self.audio.is_output_empty() and self.is_running:
                             if self._kill_playback_flag:
                                 break
@@ -5845,12 +6003,12 @@ class AetherEngine:
                             tts_engine=tts_model,
                             voice_name=voice_name,
                             client=client,
-                            on_pcm_chunk=lambda c: self.audio.write_output_chunk(c) if self.audio else None,
+                            on_pcm_chunk=lambda c: self._emit_tts_pcm_chunk(c) if (self.audio or self._has_phone_tts_active()) else None,
                             voice_accent=voice_accent,
                             voice_speed=voice_speed
                         )
+                        self._finish_tts_output()
                         if self.audio:
-                            self.audio.flush_output()
                             while not self.audio.is_output_empty() and self.is_running:
                                 await asyncio.sleep(0.04)
                     continue
@@ -6068,14 +6226,12 @@ class AetherEngine:
                     nonlocal first_audio_ms, first_audio_ts
                     if self._kill_playback_flag or stop_playback_event.is_set():
                         return
-                    if chunk and self.audio and self.is_running:
+                    if chunk and self.is_running and (self.audio or self._has_phone_tts_active()):
                         if first_audio_ts is None:
                             first_audio_ts = time.perf_counter()
                             base_tts_t0 = t_tts_0 if t_tts_0 is not None else t_turn_start
                             first_audio_ms = (first_audio_ts - base_tts_t0) * 1000
-                        if hasattr(self, "audio_player") and self.audio_player:
-                            self.audio_player.enqueue_chunk(chunk)
-                        self.audio.write_output_chunk(chunk)
+                        self._emit_tts_pcm_chunk(chunk)
 
                 async def _stream_playback_worker():
                     self.is_speaking = True
@@ -6102,8 +6258,8 @@ class AetherEngine:
                                 voice_accent=seg_accent or voice_accent,
                                 voice_speed=voice_speed,
                             )
-                        if self.audio and not self._kill_playback_flag and not stop_playback_event.is_set():
-                            self.audio.flush_output()
+                        if not self._kill_playback_flag and not stop_playback_event.is_set():
+                            self._finish_tts_output()
                         while self.audio and not self.audio.is_output_empty() and self.is_running:
                             if self._kill_playback_flag or stop_playback_event.is_set():
                                 break
@@ -8561,8 +8717,8 @@ class AetherEngine:
             def _on_chunk(c: bytes):
                 if self._kill_playback_flag or (stop_event and stop_event.is_set()):
                     return
-                if c and self.audio and self.is_running:
-                    self.audio.write_output_chunk(c)
+                if c and self.is_running and (self.audio or self._has_phone_tts_active()):
+                    self._emit_tts_pcm_chunk(c)
 
             await self._stream_synthesize_speech(
                 text=text,
@@ -8574,9 +8730,9 @@ class AetherEngine:
                 voice_accent=v_accent,
                 voice_speed=v_speed
             )
-            if self.audio and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
-                self.audio.flush_output()
-                while not self.audio.is_output_empty() and self.is_running and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+            if not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
+                self._finish_tts_output()
+                while self.audio and not self.audio.is_output_empty() and self.is_running and not self._kill_playback_flag and not (stop_event and stop_event.is_set()):
                     await asyncio.sleep(0.04)
         except Exception as e:
             logger.debug(f"[SPEAK_FEEDBACK] Feedback TTS error: {e}")

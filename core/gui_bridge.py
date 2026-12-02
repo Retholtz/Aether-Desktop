@@ -56,7 +56,14 @@ from core.logger import (
 
 from security.crypto import protect_secret, unprotect_secret
 
-from core.config_manager import sync_config_schema, save_config_atomic
+from core.config_manager import (
+    VALID_COMPANION_TTL_HOURS,
+    normalize_companion_connection_mode,
+    sync_config_schema,
+    save_config_atomic,
+)
+import inspect
+import socket
 
 logger = get_logger("Bridge")
 
@@ -5193,13 +5200,25 @@ class GuiBridge:
             logger.error(f"[BRIDGE ERROR] copy_document_rich_html({category}, {filename}): {e}")
             return {"success": False, "error": str(e)}
 
-    def sync_document_to_drive(self, category: str, filename: str, project_name: Optional[str] = None) -> dict:
+    def sync_document_to_drive(
+        self,
+        category: str,
+        filename: str,
+        project_name: Optional[str] = None,
+        open_in_browser: bool = True,
+    ) -> dict:
         """
         On-demand sync of a saved local document from data/{dossiers,docx,pptx,xlsx}/
         into Google Drive under /Aether/{dossiers,docs,pptx,xlsx} (or /Aether/projects/<Project Name>).
         """
         try:
-            from core.document_viewer import normalize_category, safe_document_path, _clean_title_from_filename
+            from core.document_viewer import (
+                normalize_category,
+                safe_document_path,
+                _clean_title_from_filename,
+                get_drive_sync_entry,
+                record_drive_sync,
+            )
             from tools.email_tools import (
                 upload_docx_to_google_docs,
                 upload_pptx_to_google_slides,
@@ -5211,45 +5230,76 @@ class GuiBridge:
             if not fpath or not os.path.isfile(fpath):
                 return {"success": False, "error": f"Document not found: {filename}"}
 
-            clean_title = _clean_title_from_filename(os.path.basename(fpath))
+            base_name = os.path.basename(fpath)
+            clean_title = _clean_title_from_filename(base_name)
             proj = str(project_name or "").strip()
+            open_browser = bool(open_in_browser)
+            existing_entry = get_drive_sync_entry(cat, base_name)
+            existing_file_id = str((existing_entry or {}).get("drive_file_id") or "").strip()
 
             if cat == "pptx":
                 res = upload_pptx_to_google_slides(
                     file_path=fpath,
                     title=clean_title,
-                    open_in_browser=True,
+                    open_in_browser=open_browser,
                     project_name=proj,
+                    existing_file_id=existing_file_id,
                 )
             elif cat == "xlsx":
                 res = upload_xlsx_to_google_sheets(
                     file_path=fpath,
                     title=clean_title,
-                    open_in_browser=True,
+                    open_in_browser=open_browser,
                     project_name=proj,
+                    existing_file_id=existing_file_id,
                 )
             elif cat == "dossiers":
                 res = upload_docx_to_google_docs(
                     file_path=fpath,
                     title=clean_title,
-                    open_in_browser=True,
+                    open_in_browser=open_browser,
                     project_name=proj,
                     folder_category="dossiers",
+                    existing_file_id=existing_file_id,
                 )
             else:
                 res = upload_docx_to_google_docs(
                     file_path=fpath,
                     title=clean_title,
-                    open_in_browser=True,
+                    open_in_browser=open_browser,
                     project_name=proj,
                     folder_category="docs",
+                    existing_file_id=existing_file_id,
                 )
 
             if res.get("success"):
+                file_id = str(res.get("file_id") or existing_file_id or "").strip()
+                drive_folder = str(res.get("drive_folder") or "").strip()
+                url = str(
+                    res.get("web_view_link")
+                    or res.get("slides_url")
+                    or res.get("docs_url")
+                    or res.get("sheets_url")
+                    or ""
+                ).strip()
+                record_drive_sync(
+                    cat,
+                    base_name,
+                    drive_file_id=file_id,
+                    drive_url=url,
+                    drive_folder=drive_folder,
+                    drive_title=str(res.get("title") or clean_title),
+                    file_path=fpath,
+                )
                 return {
                     "success": True,
-                    "drive_folder": res.get("drive_folder", ""),
-                    "url": res.get("web_view_link") or res.get("slides_url") or res.get("docs_url") or res.get("sheets_url") or "",
+                    "file_id": file_id,
+                    "updated": bool(res.get("updated", False)),
+                    "drive_sync_state": "synced",
+                    "drive_synced": True,
+                    "drive_folder": drive_folder,
+                    "drive_url": url,
+                    "url": url,
                     "message": res.get("message", "Synced to Google Drive."),
                 }
             return {
@@ -12227,10 +12277,25 @@ class GuiBridge:
         self._companion_recent_transcript = collections.deque(maxlen=20)
         self._companion_last_status = {"state": "standby", "message": ""}
         self._companion_last_error: Optional[str] = None
+        self._companion_pending_totp_secret: Optional[str] = None
+
+        from core.paths import user_data_path
+        from security.token_vault import OAuthTokenVault, DEFAULT_VAULT_PATH
+        vault_path = DEFAULT_VAULT_PATH
+        default_cfg_path = os.path.abspath(user_data_path("config.json"))
+        if getattr(self, "_config_path", None) and os.path.abspath(self._config_path) != default_cfg_path:
+            vault_path = os.path.join(os.path.dirname(os.path.abspath(self._config_path)), "oauth_tokens.json")
+        self._companion_vault = OAuthTokenVault(vault_path=vault_path)
 
         cd_cfg = self._config.get("companion_deck") or {}
         pin = str(cd_cfg.get("pin") or "")
         token = str(cd_cfg.get("session_token") or "")
+        ttl_hours = int(cd_cfg.get("session_ttl_hours", 168) or 168)
+        totp_secret = self._companion_vault.get_secret("companion_totp_secret")
+        totp_enabled = bool(cd_cfg.get("totp_enabled", False) and totp_secret)
+        if bool(cd_cfg.get("totp_enabled", False)) and not totp_secret:
+            # Self-heal inconsistent state if secret is missing from machine-local vault
+            cd_cfg["totp_enabled"] = False
 
         from core.companion_server import CompanionServer
         from core.companion_tunnel import CompanionTunnelManager
@@ -12240,8 +12305,23 @@ class GuiBridge:
             pin=pin,
             session_token=token,
             on_client_count_changed=self._on_companion_client_count_changed,
+            session_ttl_hours=ttl_hours,
+            totp_enabled=totp_enabled,
+            totp_secret=totp_secret,
+            text_command_handler=self._handle_companion_text_command,
+            voice_command_handler=self._handle_companion_voice_command,
+            on_sessions_changed=lambda _cnt: self._on_companion_status_changed(),
+            stop_playback_handler=self._handle_companion_stop_playback,
+            documents_list_handler=self._handle_companion_documents_list,
+            document_content_handler=self._handle_companion_document_content,
         )
         self._companion_tunnel = CompanionTunnelManager()
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        if eng is not None:
+            if callable(getattr(eng, "set_companion_server", None)):
+                eng.set_companion_server(self._companion_server)
+            else:
+                eng._companion_server = self._companion_server
 
         # Hook live telemetry & project updates cleanly without clobbering existing callbacks
         if hasattr(self, "game_mgr") and self.game_mgr is not None:
@@ -12321,17 +12401,7 @@ class GuiBridge:
         # Auto-start only if explicitly enabled and NOT running inside unittest / test harness
         is_test_env = os.environ.get("AETHER_TESTING") == "1" or "unittest" in sys.modules
         if bool(cd_cfg.get("enabled", False)) and not is_test_env:
-            port = int(cd_cfg.get("port", 8765) or 8765)
-            mode = str(cd_cfg.get("connection_mode") or "lan").strip().lower()
-            bind_host = "127.0.0.1" if mode == "tunnel" else "0.0.0.0"
-            ok, err = self._companion_server.start(port=port, host=bind_host)
-            self._companion_last_error = None if ok else err
-            if ok and mode == "tunnel":
-                actual_port = self._companion_server.bound_port or port
-                self._companion_tunnel.start_async(
-                    actual_port,
-                    on_state_changed=self._on_companion_status_changed,
-                )
+            self._apply_companion_runtime_state()
 
     def _on_companion_status_changed(self) -> None:
         try:
@@ -12382,7 +12452,10 @@ class GuiBridge:
         hud_tab = {"id": "hud", "label": "HUD", "icon": "🎙️", "widget": "hud", "source": "live_hud"}
 
         if mode == "chat":
-            return [hud_tab]
+            return [
+                hud_tab,
+                {"id": "documents", "label": "Documents", "icon": "📄", "widget": "documents", "source": "documents"},
+            ]
 
         if mode == "ttrpg":
             return [
@@ -12751,6 +12824,29 @@ class GuiBridge:
         except Exception:
             return []
 
+    def _get_companion_ui_prefs(self) -> dict:
+        default_hud_colors = {
+            "standby": "#8e9bb0",
+            "listening": "#00d2ff",
+            "thinking": "#bd00ff",
+            "executing": "#ff9f1c",
+            "speaking": "#06d6a0",
+        }
+        with self._config_lock:
+            cd_cfg = dict(self._config.get("companion_deck") or {})
+            hud_cfg = dict(self._config.get("hud") or {})
+        raw_hand = str(cd_cfg.get("mic_handedness") or "right").strip().lower()
+        handedness = raw_hand if raw_hand in ("right", "left") else "right"
+        custom_colors = hud_cfg.get("colors") if isinstance(hud_cfg.get("colors"), dict) else {}
+        merged_colors = dict(default_hud_colors)
+        for k, v in custom_colors.items():
+            if k in merged_colors and isinstance(v, str) and v.strip():
+                merged_colors[k] = v.strip()
+        return {
+            "mic_handedness": handedness,
+            "hud_colors": merged_colors,
+        }
+
     def _build_companion_snapshot(self) -> dict:
         """Builds a sanitized full state snapshot for the LAN Companion Deck."""
         active_game = self._build_companion_active_game()
@@ -12775,13 +12871,28 @@ class GuiBridge:
             "recent_transcript": transcript_list,
             "companion_tabs": companion_tabs,
             "tab_data": tab_data,
+            "ui_prefs": self._get_companion_ui_prefs(),
             "timestamp": time.time(),
         }
+
+    def _handle_companion_documents_list(self, category: str = "dossiers", query: str = "") -> dict:
+        return self.get_documents(category=category or "dossiers", query=(query or None))
+
+    def _handle_companion_document_content(self, category: str, filename: str) -> dict:
+        return self.get_document_content(category=category or "dossiers", filename=filename)
 
     def _handle_companion_action(self, action: str, payload: dict) -> dict:
         """Executes a whitelisted safe UI action requested from a connected companion device."""
         if action == "refresh_snapshot":
             return {"ok": True, "snapshot": self._build_companion_snapshot()}
+
+        if action == "sync_document_to_drive":
+            category = str(payload.get("category") or "dossiers").strip()
+            filename = str(payload.get("filename") or "").strip()
+            if not filename:
+                return {"ok": False, "error": "Missing filename."}
+            res = self.sync_document_to_drive(category, filename, open_in_browser=False)
+            return {"ok": bool(res.get("success")), **res}
 
         if action == "set_active_plotter_route":
             route_type = str(payload.get("route_type") or "").strip().lower()
@@ -12811,6 +12922,72 @@ class GuiBridge:
 
         return {"ok": False, "error": f"Unsupported action: {action}"}
 
+    def _handle_companion_text_command(self, text: str) -> dict:
+        """Thread-safely routes a remote text command from the phone HUD into AetherEngine.send_text."""
+        clean_text = str(text or "").strip()
+        if not clean_text:
+            return {"success": False, "error": "Text command cannot be empty."}
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        if eng is None or not callable(getattr(eng, "send_text", None)):
+            return {"success": False, "error": "Aether engine is not available."}
+
+        loop = getattr(eng, "_loop", None)
+        if inspect.iscoroutinefunction(eng.send_text):
+            if loop is not None and loop.is_running():
+                asyncio.run_coroutine_threadsafe(eng.send_text(clean_text), loop)
+            else:
+                asyncio.run(eng.send_text(clean_text))
+        else:
+            res = eng.send_text(clean_text)
+            if asyncio.iscoroutine(res):
+                if loop is not None and loop.is_running():
+                    asyncio.run_coroutine_threadsafe(res, loop)
+                else:
+                    asyncio.run(res)
+        return {"success": True, "queued": True}
+
+    def _handle_companion_voice_command(self, wav_bytes: bytes) -> dict:
+        """Routes a normalized 16 kHz 16-bit mono WAV utterance into AetherEngine voice pipeline."""
+        if not wav_bytes or len(wav_bytes) < 44:
+            return {"success": False, "queued": False, "error": "Invalid WAV audio."}
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        if eng is None:
+            return {"success": False, "queued": False, "error": "Aether engine is not available."}
+
+        loop = getattr(eng, "_loop", None)
+        remote_fn = getattr(eng, "handle_remote_voice_wav", None)
+        if inspect.iscoroutinefunction(remote_fn):
+            if loop is not None and loop.is_running():
+                asyncio.run_coroutine_threadsafe(remote_fn(wav_bytes), loop)
+            else:
+                asyncio.run(remote_fn(wav_bytes))
+            return {"success": True, "queued": True}
+
+        audio = getattr(eng, "audio", None)
+        uqueue = getattr(audio, "utterance_queue", None) if audio is not None else None
+        if uqueue is not None:
+            try:
+                setattr(audio, "_last_utterance_was_ptt", True)
+            except Exception:
+                pass
+            if loop is not None and hasattr(loop, "is_running") and loop.is_running():
+                loop.call_soon_threadsafe(uqueue.put_nowait, wav_bytes)
+            else:
+                uqueue.put_nowait(wav_bytes)
+            return {"success": True, "queued": True}
+
+        return {"success": False, "queued": False, "error": "Audio input queue is not active."}
+
+    def _handle_companion_stop_playback(self) -> None:
+        """Stops desktop & phone TTS playback when requested from the Companion HUD stop button."""
+        eng = getattr(self, "_engine", None) or getattr(self, "engine", None)
+        if eng is None:
+            return
+        if callable(getattr(eng, "stop_playback", None)):
+            eng.stop_playback()
+        elif callable(getattr(eng, "kill_audio", None)):
+            eng.kill_audio()
+
     def _build_companion_status_dict(self) -> dict:
         from core.companion_server import detect_lan_ipv4
         from core.qr_svg import generate_qr_svg
@@ -12822,9 +12999,17 @@ class GuiBridge:
         port = int(cd_cfg.get("port", 8765) or 8765)
         pin = str(cd_cfg.get("pin") or "")
         token = str(cd_cfg.get("session_token") or "")
-        mode = str(cd_cfg.get("connection_mode") or "lan").strip().lower()
-        if mode not in ("lan", "tunnel"):
-            mode = "lan"
+        ttl_hours = int(cd_cfg.get("session_ttl_hours", 168) or 168)
+        if ttl_hours not in VALID_COMPANION_TTL_HOURS:
+            ttl_hours = 168
+        vault = getattr(self, "_companion_vault", None)
+        has_secret = bool(vault and vault.get_secret("companion_totp_secret"))
+        totp_enabled = bool(cd_cfg.get("totp_enabled", False) and has_secret)
+        has_tunnel_token = bool(vault and vault.get_secret("companion_cloudflare_tunnel_token"))
+        mode = normalize_companion_connection_mode(cd_cfg.get("connection_mode"))
+        named_url = str(cd_cfg.get("named_tunnel_url") or "").strip().rstrip("/")
+        if named_url and not named_url.lower().startswith("https://"):
+            named_url = ""
 
         srv = getattr(self, "_companion_server", None)
         running = bool(srv and srv.is_running)
@@ -12833,9 +13018,11 @@ class GuiBridge:
         lan_url = f"http://{lan_ip}:{actual_port}/companion?token={token}"
 
         tun = getattr(self, "_companion_tunnel", None)
-        tunnel_info = tun.get_info() if tun is not None else {"status": "stopped", "message": "", "public_url": None, "error": None}
+        tunnel_info = tun.get_info() if tun is not None else {"mode": "quick", "status": "stopped", "message": "", "public_url": None, "error": None}
 
-        if mode == "tunnel":
+        if mode == "cloudflare_named":
+            url = f"{named_url}/companion?token={token}" if named_url else ""
+        elif mode == "cloudflare_quick":
             pub = tunnel_info.get("public_url")
             url = f"{pub.rstrip('/')}/companion?token={token}" if pub else ""
         else:
@@ -12848,24 +13035,32 @@ class GuiBridge:
             except Exception as exc:
                 logger.warning(f"[COMPANION] QR SVG generation failed: {exc}")
 
+        is_tunnel_mode = mode in ("cloudflare_quick", "cloudflare_named")
         return {
             "enabled": enabled,
             "running": running,
             "connection_mode": mode,
+            "named_tunnel_url": named_url,
+            "has_tunnel_token": has_tunnel_token,
             "port": actual_port,
             "lan_ip": lan_ip,
             "lan_url": lan_url,
             "url": url,
             "pin": pin,
             "qr_svg": qr_svg,
+            "session_ttl_hours": ttl_hours,
+            "totp_enabled": totp_enabled,
+            "mic_handedness": self._get_companion_ui_prefs().get("mic_handedness", "right"),
+            "active_session_count": int(srv.active_session_count if srv else 0),
+            "phone_tts_active": bool(srv and srv.has_active_phone_tts()),
             "tunnel": tunnel_info,
             "connected_count": int(srv.connected_count if srv else 0),
             "firewall": (
                 {"supported": False, "allowed": True, "blocked": False, "message": "Not needed for HTTPS Tunnel"}
-                if mode == "tunnel"
+                if is_tunnel_mode
                 else self.get_companion_firewall_status(actual_port)
             ),
-            "error": getattr(self, "_companion_last_error", None) or (tunnel_info.get("error") if mode == "tunnel" else None),
+            "error": getattr(self, "_companion_last_error", None) or (tunnel_info.get("error") if is_tunnel_mode else None),
         }
 
     def get_companion_firewall_status(self, port: Optional[int] = None) -> dict:
@@ -12954,6 +13149,70 @@ class GuiBridge:
         """Returns LAN Companion Deck server status, URL, PIN, offline QR SVG, and connected count."""
         return self._build_companion_status_dict()
 
+    def _apply_companion_runtime_state(self) -> None:
+        """Reconciles running CompanionServer + Cloudflare tunnel state from current config & vault."""
+        srv = getattr(self, "_companion_server", None)
+        tun = getattr(self, "_companion_tunnel", None)
+        vault = getattr(self, "_companion_vault", None)
+
+        with self._config_lock:
+            cd_cfg = dict(self._config.get("companion_deck") or {})
+        enabled = bool(cd_cfg.get("enabled", False))
+        new_port = int(cd_cfg.get("port", 8765) or 8765)
+        mode = normalize_companion_connection_mode(cd_cfg.get("connection_mode"))
+        named_url = str(cd_cfg.get("named_tunnel_url") or "").strip().rstrip("/")
+        target_host = "127.0.0.1" if mode in ("cloudflare_quick", "cloudflare_named") else "0.0.0.0"
+
+        self._companion_last_error = None
+        if srv is None:
+            return
+
+        if not enabled:
+            if tun is not None:
+                tun.stop()
+            srv.stop()
+            return
+
+        host_changed = srv.is_running and srv.host != target_host
+        port_changed = srv.is_running and new_port != 0 and srv.bound_port != new_port
+        if host_changed or port_changed:
+            if tun is not None:
+                tun.stop()
+            srv.stop()
+
+        if not srv.is_running:
+            ok, err = srv.start(port=new_port, host=target_host)
+            if not ok:
+                self._companion_last_error = err
+                with self._config_lock:
+                    self._config.setdefault("companion_deck", {})["enabled"] = False
+                    save_config_atomic(self._config, self._config_path)
+                return
+
+        actual_port = srv.bound_port or new_port
+        if tun is None:
+            return
+
+        if mode == "cloudflare_quick":
+            cur_mode = tun.mode if getattr(tun, "mode", None) in ("quick", "named") else "quick"
+            if cur_mode != "quick" or (not tun.is_running and tun.status not in ("downloading", "starting")):
+                tun.start_async(actual_port, on_state_changed=self._on_companion_status_changed)
+        elif mode == "cloudflare_named":
+            tok = vault.get_secret("companion_cloudflare_tunnel_token") if vault is not None else None
+            if tok and named_url.lower().startswith("https://"):
+                cur_mode = tun.mode if getattr(tun, "mode", None) in ("quick", "named") else "quick"
+                cur_url = str(getattr(tun, "public_url", "") or "").rstrip("/")
+                if cur_mode != "named" or cur_url != named_url or tun.status not in ("downloading", "starting", "running"):
+                    tun.start_named_async(tok, named_url, on_state_changed=self._on_companion_status_changed)
+            else:
+                tun.stop()
+                if not named_url.lower().startswith("https://"):
+                    self._companion_last_error = "Enter your Static Public URL (https://...) for Named Tunnel."
+                elif not tok:
+                    self._companion_last_error = "Save your Cloudflare Tunnel Token in Settings."
+        else:
+            tun.stop()
+
     def set_companion_deck_enabled(
         self,
         enabled: bool,
@@ -12961,8 +13220,6 @@ class GuiBridge:
         connection_mode: Optional[str] = None,
     ) -> dict:
         """Enables/disables (or changes port/mode of) the Companion Deck server and persists config."""
-        srv = getattr(self, "_companion_server", None)
-        tun = getattr(self, "_companion_tunnel", None)
         with self._config_lock:
             cd_cfg = self._config.setdefault("companion_deck", {})
             prev_port = int(cd_cfg.get("port", 8765) or 8765)
@@ -12975,53 +13232,77 @@ class GuiBridge:
                 except (TypeError, ValueError):
                     pass
 
-            mode = str(cd_cfg.get("connection_mode") or "lan").strip().lower()
-            if connection_mode is not None:
-                cand_mode = str(connection_mode).strip().lower()
-                if cand_mode in ("lan", "tunnel"):
-                    mode = cand_mode
+            mode = normalize_companion_connection_mode(
+                connection_mode if connection_mode is not None else cd_cfg.get("connection_mode")
+            )
 
             cd_cfg["enabled"] = bool(enabled)
             cd_cfg["port"] = new_port
             cd_cfg["connection_mode"] = mode
             save_config_atomic(self._config, self._config_path)
 
-        target_host = "127.0.0.1" if mode == "tunnel" else "0.0.0.0"
-        self._companion_last_error = None
-        if srv is not None:
-            if bool(enabled):
-                host_changed = srv.is_running and srv.host != target_host
-                port_changed = srv.is_running and new_port != 0 and srv.bound_port != new_port
-                if host_changed or port_changed:
-                    if tun is not None:
-                        tun.stop()
-                    srv.stop()
-                if not srv.is_running:
-                    ok, err = srv.start(port=new_port, host=target_host)
-                    if not ok:
-                        self._companion_last_error = err
-                        with self._config_lock:
-                            self._config.setdefault("companion_deck", {})["enabled"] = False
-                            save_config_atomic(self._config, self._config_path)
-                        return self._build_companion_status_dict()
-
-                actual_port = srv.bound_port or new_port
-                if mode == "tunnel":
-                    if tun is not None and not tun.is_running and tun.status not in ("downloading", "starting"):
-                        tun.start_async(actual_port, on_state_changed=self._on_companion_status_changed)
-                else:
-                    if tun is not None:
-                        tun.stop()
-            else:
-                if tun is not None:
-                    tun.stop()
-                srv.stop()
-
+        self._apply_companion_runtime_state()
         return self._build_companion_status_dict()
 
+    def set_companion_connection_mode(self, mode: str, named_url: Optional[str] = None) -> dict:
+        """Switches between lan_only, cloudflare_quick, and cloudflare_named (optionally updating Static Public URL)."""
+        norm_mode = normalize_companion_connection_mode(mode)
+        with self._config_lock:
+            cd_cfg = self._config.setdefault("companion_deck", {})
+            if named_url is not None:
+                clean_url = str(named_url or "").strip().rstrip("/")
+                if clean_url and not clean_url.lower().startswith("https://"):
+                    return {
+                        "success": False,
+                        "error": "Static Public URL must start with https://",
+                        "status": self._build_companion_status_dict(),
+                    }
+                cd_cfg["named_tunnel_url"] = clean_url
+            cd_cfg["connection_mode"] = norm_mode
+            save_config_atomic(self._config, self._config_path)
+
+        self._apply_companion_runtime_state()
+        return {"success": True, "status": self._build_companion_status_dict()}
+
+    def save_companion_tunnel_token(self, token: str) -> dict:
+        """Encrypts and stores the Cloudflare Named Tunnel token in token_vault (never config.json)."""
+        clean_token = str(token or "").strip()
+        if not clean_token:
+            return {
+                "success": False,
+                "error": "Tunnel token cannot be empty.",
+                "status": self._build_companion_status_dict(),
+            }
+        vault = getattr(self, "_companion_vault", None)
+        if vault is None or not vault.save_secret("companion_cloudflare_tunnel_token", clean_token):
+            return {
+                "success": False,
+                "error": "Failed saving encrypted tunnel token to vault.",
+                "status": self._build_companion_status_dict(),
+            }
+        with self._config_lock:
+            cd_cfg = self._config.setdefault("companion_deck", {})
+            cd_cfg.pop("cloudflare_tunnel_token", None)
+            cd_cfg.pop("tunnel_token", None)
+            save_config_atomic(self._config, self._config_path)
+
+        self._apply_companion_runtime_state()
+        return {"success": True, "has_tunnel_token": True, "status": self._build_companion_status_dict()}
+
+    def clear_companion_tunnel_token(self) -> dict:
+        """Removes the stored Cloudflare Named Tunnel token from token_vault and stops any active named tunnel."""
+        vault = getattr(self, "_companion_vault", None)
+        if vault is not None:
+            vault.delete_secret("companion_cloudflare_tunnel_token")
+        tun = getattr(self, "_companion_tunnel", None)
+        if tun is not None and getattr(tun, "mode", "") == "named":
+            tun.stop()
+        self._apply_companion_runtime_state()
+        return {"success": True, "has_tunnel_token": False, "status": self._build_companion_status_dict()}
+
     def regenerate_companion_deck_auth(self) -> dict:
-        """Rotates the 4-digit PIN and 24-char session token, saving config and updating QR code."""
-        new_pin = f"{secrets.randbelow(10000):04d}"
+        """Rotates the 6-digit PIN and 24-char session token, saving config and updating QR code."""
+        new_pin = f"{secrets.randbelow(1_000_000):06d}"
         new_token = secrets.token_urlsafe(18)[:24]
 
         with self._config_lock:
@@ -13035,6 +13316,136 @@ class GuiBridge:
             srv.update_auth(pin=new_pin, session_token=new_token, disconnect_existing=True)
 
         return self._build_companion_status_dict()
+
+    def set_companion_session_ttl(self, hours: int) -> dict:
+        """Sets configurable phone session expiration (6, 12, 24, 168, or 720 hours)."""
+        try:
+            ttl = int(hours)
+        except (TypeError, ValueError):
+            ttl = 168
+        if ttl not in VALID_COMPANION_TTL_HOURS:
+            return {
+                "success": False,
+                "error": f"Invalid session TTL: {hours}. Must be one of {VALID_COMPANION_TTL_HOURS}.",
+                "status": self._build_companion_status_dict(),
+            }
+        with self._config_lock:
+            cd_cfg = self._config.setdefault("companion_deck", {})
+            cd_cfg["session_ttl_hours"] = ttl
+            save_config_atomic(self._config, self._config_path)
+        srv = getattr(self, "_companion_server", None)
+        if srv is not None:
+            srv.update_session_ttl(ttl)
+        return {"success": True, "session_ttl_hours": ttl, "status": self._build_companion_status_dict()}
+
+    def init_companion_totp_setup(self) -> dict:
+        """
+        Generates a pending Base32 TOTP secret and otpauth:// QR SVG without persisting
+        or enabling 2FA until confirm_companion_totp_setup(code) verifies one 6-digit code.
+        """
+        from core.companion_server import build_totp_uri, generate_totp_secret
+        from core.qr_svg import generate_qr_svg
+
+        secret = generate_totp_secret()
+        self._companion_pending_totp_secret = secret
+        with self._config_lock:
+            dev_name = str((self._config.get("sync") or {}).get("device_name") or "").strip()
+        if not dev_name:
+            try:
+                dev_name = socket.gethostname() or "Aether-PC"
+            except Exception:
+                dev_name = "Aether-PC"
+        otpauth_uri = build_totp_uri(secret, device_name=dev_name, issuer="Aether Desktop")
+        qr_svg = generate_qr_svg(otpauth_uri)
+        return {
+            "success": True,
+            "secret": secret,
+            "otpauth_uri": otpauth_uri,
+            "qr_svg": qr_svg,
+        }
+
+    def confirm_companion_totp_setup(self, code: str) -> dict:
+        """Verifies a 6-digit TOTP code against the pending setup secret, then activates 2FA."""
+        from core.companion_server import verify_totp_code
+
+        pending_secret = getattr(self, "_companion_pending_totp_secret", None)
+        if not pending_secret:
+            return {"success": False, "error": "No TOTP setup in progress. Click Enable 2FA first."}
+
+        srv = getattr(self, "_companion_server", None)
+        now = srv._time_fn() if (srv is not None and callable(getattr(srv, "_time_fn", None))) else time.time()
+        ok, _step = verify_totp_code(pending_secret, str(code or ""), for_time=now, valid_window=1)
+        if not ok:
+            return {"success": False, "error": "Invalid 6-digit code. Check your PC clock and try again."}
+
+        vault = getattr(self, "_companion_vault", None)
+        if vault is None or not vault.save_secret("companion_totp_secret", pending_secret):
+            return {"success": False, "error": "Failed saving encrypted TOTP secret to vault."}
+
+        self._companion_pending_totp_secret = None
+        with self._config_lock:
+            cd_cfg = self._config.setdefault("companion_deck", {})
+            cd_cfg["totp_enabled"] = True
+            cd_cfg.pop("totp_secret", None)
+            save_config_atomic(self._config, self._config_path)
+
+        if srv is not None:
+            srv.update_totp(True, pending_secret, initial_last_step=None)
+        return {"success": True, "status": self._build_companion_status_dict()}
+
+    def disable_companion_totp(self) -> dict:
+        """Deletes the stored TOTP secret from the encrypted vault and disables 2FA."""
+        self._companion_pending_totp_secret = None
+        vault = getattr(self, "_companion_vault", None)
+        if vault is not None:
+            vault.delete_secret("companion_totp_secret")
+        with self._config_lock:
+            cd_cfg = self._config.setdefault("companion_deck", {})
+            cd_cfg["totp_enabled"] = False
+            cd_cfg.pop("totp_secret", None)
+            save_config_atomic(self._config, self._config_path)
+        srv = getattr(self, "_companion_server", None)
+        if srv is not None:
+            srv.update_totp(False, None)
+        return {"success": True, "status": self._build_companion_status_dict()}
+
+    def revoke_all_companion_sessions(self) -> dict:
+        """Immediately revokes all active Companion phone sessions and closes WebSockets."""
+        srv = getattr(self, "_companion_server", None)
+        revoked = srv.revoke_all_sessions() if srv is not None else 0
+        return {
+            "success": True,
+            "revoked_count": int(revoked),
+            "status": self._build_companion_status_dict(),
+        }
+
+    def set_companion_mic_handedness(self, handedness: str) -> dict:
+        """Sets phone Hold-to-Talk floating mic placement ('right' or 'left') and pushes to phones."""
+        val = str(handedness or "right").strip().lower()
+        if val not in ("right", "left"):
+            val = "right"
+        with self._config_lock:
+            cd_cfg = self._config.setdefault("companion_deck", {})
+            cd_cfg["mic_handedness"] = val
+            save_config_atomic(self._config, self._config_path)
+        srv = getattr(self, "_companion_server", None)
+        if srv is not None and srv.is_running:
+            srv.broadcast("ui_prefs_updated", {"mic_handedness": val})
+        return {"success": True, "mic_handedness": val, "status": self._build_companion_status_dict()}
+
+    def refresh_companion_tunnel(self) -> dict:
+        """Restarts the active Cloudflare Quick or Named Tunnel to fetch a fresh HTTPS link & QR."""
+        tun = getattr(self, "_companion_tunnel", None)
+        if tun is not None:
+            tun.stop()
+        self._companion_last_error = None
+        with self._config_lock:
+            cd_cfg = dict(self._config.get("companion_deck") or {})
+        enabled = bool(cd_cfg.get("enabled", False))
+        mode = normalize_companion_connection_mode(cd_cfg.get("connection_mode"))
+        if enabled and mode in ("cloudflare_quick", "cloudflare_named"):
+            self._apply_companion_runtime_state()
+        return {"success": True, "status": self._build_companion_status_dict()}
 
     def stop_companion_deck(self) -> None:
         """Cleanly shuts down the HTTPS Tunnel and Companion Deck server."""

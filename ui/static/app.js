@@ -4692,6 +4692,15 @@ handleDesktopNotification: function(notif) {
       syncBtn.addEventListener("click", () => this.syncDocumentToDrive());
     }
 
+    const openDriveBtn = document.getElementById("openDocInDriveBtn");
+    if (openDriveBtn) {
+      openDriveBtn.addEventListener("click", () => {
+        if (this.selectedDocDriveUrl && window.pywebview?.api?.open_external_url) {
+          window.pywebview.api.open_external_url(this.selectedDocDriveUrl).catch(() => {});
+        }
+      });
+    }
+
     const renameBtn = document.getElementById("renameDocBtn");
     if (renameBtn) {
       renameBtn.addEventListener("click", () => this.startInlineDocRename());
@@ -4814,6 +4823,13 @@ handleDesktopNotification: function(notif) {
       const metaSummary = this.escapeHtml(
         d.meta_summary || `${d.word_count || 0} words · ${(d.category || "general").toUpperCase()}`
       );
+      const driveState = d.drive_sync_state || (d.drive_synced ? "synced" : "unsynced");
+      let driveBadgeHtml = "";
+      if (driveState === "synced") {
+        driveBadgeHtml = `<span class="doc-drive-badge synced" title="Synced to Google Drive">☁️ Synced</span>`;
+      } else if (driveState === "outdated") {
+        driveBadgeHtml = `<span class="doc-drive-badge outdated" title="Modified locally since last Drive sync">↻ Update</span>`;
+      }
 
       return `
         <div class="session-card ${isSelected ? "selected" : ""}" data-dossier-file="${this.escapeHtml(d.filename)}">
@@ -4825,6 +4841,7 @@ handleDesktopNotification: function(notif) {
           <div class="session-card-preview" style="opacity: 0.78; font-size: 11px;">${preview}</div>
           <div class="session-card-meta">
             <span>${metaSummary}</span>
+            ${driveBadgeHtml}
           </div>
         </div>
       `;
@@ -4878,6 +4895,7 @@ handleDesktopNotification: function(notif) {
       if (metaEl) {
         metaEl.innerText = d.meta_summary || `${d.date || ""} ${d.time || ""} · ${(d.category || cat).toUpperCase()}`;
       }
+      this.updateDocDriveSyncUI(d);
 
       // Context-aware toolbar copy labels
       const copyRichBtn = document.getElementById("copyDossierRichBtn");
@@ -4941,6 +4959,9 @@ handleDesktopNotification: function(notif) {
   resetDossierDetail: function() {
     this.selectedDossierFilename = null;
     this.selectedDossierMarkdown = "";
+    this.selectedDocDriveUrl = "";
+    const openDriveBtn = document.getElementById("openDocInDriveBtn");
+    if (openDriveBtn) openDriveBtn.classList.add("hidden");
     const placeholder = document.getElementById("dossierDetailPlaceholder");
     const view = document.getElementById("dossierDetailView");
     if (placeholder) placeholder.style.display = "flex";
@@ -5040,10 +5061,37 @@ handleDesktopNotification: function(notif) {
     }
   },
 
+  updateDocDriveSyncUI: function(doc) {
+    this.selectedDocDriveUrl = (doc && doc.drive_url) ? String(doc.drive_url) : "";
+    const state = (doc && doc.drive_sync_state) || (doc && doc.drive_synced ? "synced" : "unsynced");
+    const syncBtn = document.getElementById("syncDocToDriveBtn");
+    if (syncBtn) {
+      syncBtn.classList.remove("is-synced", "is-outdated");
+      syncBtn.disabled = false;
+      if (state === "synced") {
+        syncBtn.innerText = "✓ SYNCED (RE-SYNC)";
+        syncBtn.classList.add("is-synced");
+        syncBtn.title = "Already synced to Google Drive — click to update in place";
+      } else if (state === "outdated") {
+        syncBtn.innerText = "↻ UPDATE IN DRIVE";
+        syncBtn.classList.add("is-outdated");
+        syncBtn.title = "Modified locally since last sync — click to update existing Google Drive file";
+      } else {
+        syncBtn.innerText = "☁️ SYNC TO DRIVE";
+        syncBtn.title = "Upload and organize this file in Google Drive (/Aether/...)";
+      }
+    }
+    const openDriveBtn = document.getElementById("openDocInDriveBtn");
+    if (openDriveBtn) {
+      openDriveBtn.classList.toggle("hidden", !this.selectedDocDriveUrl);
+    }
+  },
+
   syncDocumentToDrive: async function() {
     const cat = this.activeDocCategory || "dossiers";
     const api = window.pywebview?.api;
     if (!this.selectedDossierFilename || !api || !api.sync_document_to_drive) return;
+    const targetFile = this.selectedDossierFilename;
     const btn = document.getElementById("syncDocToDriveBtn");
     const orig = btn ? btn.innerText : "☁️ SYNC TO DRIVE";
     if (btn) {
@@ -5051,16 +5099,27 @@ handleDesktopNotification: function(notif) {
       btn.innerText = "☁️ SYNCING...";
     }
     try {
-      const res = await api.sync_document_to_drive(cat, this.selectedDossierFilename);
+      const res = await api.sync_document_to_drive(cat, targetFile);
       if (res && res.success) {
-        if (btn) btn.innerText = `✓ ${res.drive_folder || "SYNCED"}`;
-        this.log(`Synced '${this.selectedDossierFilename}' to Google Drive (${res.drive_folder || "Aether"}).`);
-        setTimeout(() => {
-          if (btn) {
-            btn.innerText = orig;
-            btn.disabled = false;
+        const syncedUrl = res.drive_url || res.url || "";
+        if (Array.isArray(this.dossiers)) {
+          const item = this.dossiers.find(d => d.filename === targetFile);
+          if (item) {
+            item.drive_synced = true;
+            item.drive_sync_state = "synced";
+            item.drive_url = syncedUrl;
+            item.drive_file_id = res.file_id || item.drive_file_id || "";
+            item.drive_folder = res.drive_folder || item.drive_folder || "";
           }
-        }, 2400);
+          this.renderDossiersList(this.dossiers, cat);
+        }
+        this.updateDocDriveSyncUI({
+          drive_synced: true,
+          drive_sync_state: "synced",
+          drive_url: syncedUrl,
+        });
+        const verb = res.updated ? "Updated" : "Synced";
+        this.log(`${verb} '${targetFile}' in Google Drive (${res.drive_folder || "Aether"}).`);
       } else {
         if (btn) {
           btn.innerText = orig;

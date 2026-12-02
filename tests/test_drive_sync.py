@@ -12,6 +12,7 @@ import os
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import MagicMock, patch
 
 from core.config_manager import save_config_atomic, sync_config_schema
 from core.sync_service import (
@@ -21,7 +22,10 @@ from core.sync_service import (
     BUNDLE_MODULES,
     BUNDLE_TTRPG,
     DriveSyncService,
+    GoogleDriveSyncClient,
     MANIFEST_FILENAME,
+    SYNC_FOLDER_NAME,
+    SYNC_PARENT_FOLDER_NAME,
     extract_portable_config,
     merge_game_profile_preserving_local_paths,
     merge_portable_config,
@@ -159,7 +163,7 @@ class TestDriveSyncPartitioningAndFlow(unittest.TestCase):
             "companion_deck": {
                 "enabled": True,
                 "port": 9111,
-                "pin": "4321",
+                "pin": "432198",
                 "session_token": "local_lan_token_secret_abc",
             },
             "security": {"app_whitelist": ["chrome.exe"]},
@@ -176,7 +180,7 @@ class TestDriveSyncPartitioningAndFlow(unittest.TestCase):
         self.assertNotIn("hud_positions", raw_str)
         self.assertNotIn("vr_hud_offset_x", raw_str)
         self.assertNotIn("vr_profiles", raw_str)
-        self.assertNotIn("4321", raw_str)
+        self.assertNotIn("432198", raw_str)
         self.assertNotIn("local_lan_token_secret_abc", raw_str)
         self.assertNotIn("security", portable)
         self.assertNotIn("companion_deck", portable)
@@ -191,12 +195,12 @@ class TestDriveSyncPartitioningAndFlow(unittest.TestCase):
             "api": {"api_key_encrypted": "LAPTOP_DPAPI_KEY"},
             "audio": {"input_device_index": 9, "output_device_name": "Laptop Speakers"},
             "ui": {"dot_monitor": "\\\\.\\DISPLAY1", "vr_hud_offset_x": -0.25, "vr_opacity": 0.90},
-            "companion_deck": {"port": 8765, "pin": "9999", "session_token": "laptop_token_1234567890"},
+            "companion_deck": {"port": 8765, "pin": "999999", "session_token": "laptop_token_1234567890"},
         })
         tampered_cloud = dict(portable)
         tampered_cloud["api"] = dict(portable["api"], api_key_encrypted="EVIL_KEY")
         tampered_cloud["ui"] = dict(portable["ui"], vr_hud_offset_x=1.5, dot_monitor="DISPLAY99")
-        tampered_cloud["companion_deck"] = {"pin": "0000", "session_token": "evil_tok"}
+        tampered_cloud["companion_deck"] = {"pin": "000000", "session_token": "evil_tok"}
 
         merged = merge_portable_config(laptop_local, tampered_cloud)
         self.assertEqual(merged["agent_name"], "Nova")
@@ -206,7 +210,7 @@ class TestDriveSyncPartitioningAndFlow(unittest.TestCase):
         self.assertEqual(merged["ui"]["dot_monitor"], "\\\\.\\DISPLAY1")
         self.assertEqual(merged["ui"]["vr_hud_offset_x"], -0.25)
         self.assertEqual(merged["ui"]["vr_opacity"], 0.90)
-        self.assertEqual(merged["companion_deck"]["pin"], "9999")
+        self.assertEqual(merged["companion_deck"]["pin"], "999999")
         self.assertEqual(merged["companion_deck"]["session_token"], "laptop_token_1234567890")
 
     def test_game_profile_local_path_isolation(self):
@@ -251,7 +255,7 @@ class TestDriveSyncPartitioningAndFlow(unittest.TestCase):
                 "window_pos": [500, 300],
                 "vr_x": 0.35,
                 "cd_port": 8765,
-                "cd_pin": "1111",
+                "cd_pin": "111111",
                 "cd_token": "desktop_cd_token_abcdef",
             })
             l_env = _make_device_env(laptop_dir, "dev-laptop", "Travel-Laptop", {
@@ -265,7 +269,7 @@ class TestDriveSyncPartitioningAndFlow(unittest.TestCase):
                 "window_pos": [50, 50],
                 "vr_x": -0.10,
                 "cd_port": 8888,
-                "cd_pin": "2222",
+                "cd_pin": "222222",
                 "cd_token": "laptop_cd_token_123456",
             })
 
@@ -334,7 +338,7 @@ class TestDriveSyncPartitioningAndFlow(unittest.TestCase):
             self.assertEqual(laptop_cfg["audio"]["output_device_name"], "Laptop Speakers")
             self.assertEqual(laptop_cfg["ui"]["dot_monitor"], "\\\\.\\DISPLAY1")
             self.assertEqual(laptop_cfg["ui"]["vr_hud_offset_x"], -0.10)
-            self.assertEqual(laptop_cfg["companion_deck"]["pin"], "2222")
+            self.assertEqual(laptop_cfg["companion_deck"]["pin"], "222222")
 
             laptop_facts = get_all_facts(os.path.join(laptop_dir, "data", "user_profile.db"))
             self.assertEqual(len(laptop_facts), 1)
@@ -438,6 +442,71 @@ class TestDriveSyncPartitioningAndFlow(unittest.TestCase):
         self.assertFalse(merged["vr_override_enabled"])
         self.assertEqual(merged["executable_path"], "C:\\Games\\EliteDangerous64.exe")
         self.assertEqual(merged["stt_lexicon"], {"thargoid": "Thargoid"})
+
+    def test_drive_client_creates_nested_aether_sync_and_migrates_legacy_root_folder(self):
+        class _FakeResp:
+            def __init__(self, payload, ok=True):
+                self.ok = ok
+                self._payload = payload
+                self.content = json.dumps(payload).encode("utf-8")
+
+            def json(self):
+                return self._payload
+
+        oauth = MagicMock()
+        oauth.get_valid_access_token.return_value = "fake-token"
+        del oauth._ensure_drive_folder_path  # exercise direct Drive v3 folder path
+
+        # Case 1: Legacy root Aether_Sync exists -> migrates into Aether via PATCH
+        patch_calls = []
+
+        def fake_get(url, headers=None, params=None, timeout=15):
+            q = (params or {}).get("q", "")
+            if f"name = '{SYNC_PARENT_FOLDER_NAME}'" in q and "'root' in parents" in q:
+                return _FakeResp({"files": [{"id": "id_aether_parent", "name": "Aether"}]})
+            if f"name = '{SYNC_FOLDER_NAME}'" in q and "'id_aether_parent' in parents" in q:
+                return _FakeResp({"files": []})
+            if f"name = '{SYNC_FOLDER_NAME}'" in q and "'root' in parents" in q:
+                return _FakeResp({"files": [{"id": "id_legacy_sync", "name": "Aether_Sync"}]})
+            return _FakeResp({"files": []})
+
+        def fake_patch(url, headers=None, params=None, timeout=15):
+            patch_calls.append((url, params))
+            return _FakeResp({"id": "id_legacy_sync"})
+
+        with patch("core.sync_service.requests.get", side_effect=fake_get), \
+             patch("core.sync_service.requests.patch", side_effect=fake_patch):
+            client = GoogleDriveSyncClient(oauth_manager=oauth)
+            fid = client.ensure_sync_folder()
+
+        self.assertEqual(fid, "id_legacy_sync")
+        self.assertEqual(len(patch_calls), 1)
+        self.assertTrue(patch_calls[0][0].endswith("/id_legacy_sync"))
+        self.assertEqual(patch_calls[0][1]["addParents"], "id_aether_parent")
+        self.assertEqual(patch_calls[0][1]["removeParents"], "root")
+
+        # Case 2: Neither nested nor legacy exists -> creates Aether_Sync inside Aether
+        post_calls = []
+
+        def fake_get_empty(url, headers=None, params=None, timeout=15):
+            q = (params or {}).get("q", "")
+            if f"name = '{SYNC_PARENT_FOLDER_NAME}'" in q:
+                return _FakeResp({"files": [{"id": "id_aether_parent", "name": "Aether"}]})
+            return _FakeResp({"files": []})
+
+        def fake_post(url, headers=None, params=None, json=None, timeout=15):
+            post_calls.append(json)
+            return _FakeResp({"id": "id_new_nested_sync", "name": SYNC_FOLDER_NAME})
+
+        with patch("core.sync_service.requests.get", side_effect=fake_get_empty), \
+             patch("core.sync_service.requests.post", side_effect=fake_post):
+            client2 = GoogleDriveSyncClient(oauth_manager=oauth)
+            fid2 = client2.ensure_sync_folder()
+
+        self.assertEqual(fid2, "id_new_nested_sync")
+        self.assertEqual(len(post_calls), 1)
+        self.assertEqual(post_calls[0]["name"], SYNC_FOLDER_NAME)
+        self.assertEqual(post_calls[0]["parents"], ["id_aether_parent"])
 
 
 if __name__ == "__main__":

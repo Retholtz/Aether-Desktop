@@ -13,24 +13,26 @@
   <link rel="stylesheet" href="/companion/companion.css" />
 </head>
 <body>
-  <!-- PIN Authentication Modal -->
+  <!-- PIN & 2FA Authentication Modal -->
   <div id="pinModal" class="pin-modal hidden" role="dialog" aria-modal="true" aria-labelledby="pinTitle">
     <div class="pin-card">
       <div class="pin-logo">AETHER DECK</div>
-      <h1 id="pinTitle" class="pin-title">Enter 4-Digit PIN</h1>
-      <p class="pin-subtitle">Scan the QR code in Desktop Settings or enter the 4-digit PIN shown on your PC.</p>
+      <h1 id="pinTitle" class="pin-title">Enter 6-Digit PIN</h1>
+      <p id="pinSubtitle" class="pin-subtitle">Scan the QR code in Desktop Settings or enter the 6-digit PIN shown on your PC.</p>
       <form id="pinForm" class="pin-form" autocomplete="off">
         <input
           id="pinInput"
           type="password"
           inputmode="numeric"
           pattern="[0-9]*"
-          maxlength="4"
-          placeholder="••••"
-          aria-label="4-digit PIN"
+          maxlength="6"
+          autocomplete="one-time-code"
+          placeholder="••••••"
+          aria-label="6-digit PIN or Authenticator code"
           required
         />
         <button id="pinSubmitBtn" type="submit" class="btn-primary">Unlock Companion</button>
+        <button id="pinBackBtn" type="button" class="btn-ghost-sm hidden">Back to 6-Digit PIN</button>
       </form>
       <div id="pinError" class="pin-error hidden" role="alert"></div>
     </div>
@@ -42,26 +44,27 @@
       <span id="connDot" class="conn-dot reconnecting" aria-hidden="true"></span>
       <span id="connLabel" class="conn-label">Connecting</span>
     </div>
-    <div id="activeGameBadge" class="game-badge">No Active Game</div>
-    <button id="wakeLockBtn" type="button" class="wake-btn" aria-pressed="false" title="Keep Screen Awake">
-      <span id="wakeIcon">☀️</span>
-      <span id="wakeText">Awake: Off</span>
-    </button>
+    <div id="hudStateBadge" class="hud-state-badge" role="status" aria-live="polite">
+      <span id="hudStateDot" class="hud-state-dot" aria-hidden="true"></span>
+      <span id="hudStateBadgeText">Standby</span>
+    </div>
+    <div class="top-actions">
+      <button id="stopSpeechBtn" type="button" class="stop-speech-btn hidden" title="Stop Aether Speaking" aria-label="Stop Speaking">⏹️</button>
+      <button id="audioRouteBtn" type="button" class="audio-route-btn" aria-pressed="false" title="Toggle Phone Audio">
+        <span id="audioRouteIcon">🔇</span>
+        <span id="audioRouteText">PC Audio</span>
+      </button>
+      <button id="wakeLockBtn" type="button" class="wake-btn" aria-pressed="false" title="Keep Screen Awake">
+        <span id="wakeIcon">☀️</span>
+        <span id="wakeText">Awake: Off</span>
+      </button>
+    </div>
   </header>
 
   <!-- Main Scrollable Viewport -->
   <main class="main-content">
     <!-- UNIVERSAL WIDGET: HUD -->
     <section id="pane-hud" class="tab-pane active" aria-label="Live HUD">
-      <div class="hud-orb-card">
-        <div id="hudStateRing" class="hud-state-ring standby">
-          <div class="hud-orb-core">
-            <span id="hudStateLabel" class="hud-state-label">STANDBY</span>
-            <span id="hudStateSub" class="hud-state-sub">Ready</span>
-          </div>
-        </div>
-      </div>
-
       <div class="speech-card">
         <div class="speech-card-header">
           <span class="speech-kicker">LIVE SPEECH SYNC</span>
@@ -78,6 +81,38 @@
         <div id="transcriptList" class="transcript-list">
           <div class="empty-state">No recent utterances yet.</div>
         </div>
+      </div>
+    </section>
+
+    <!-- WIDGET: DOCUMENTS HUB (Chat Mode) -->
+    <section id="pane-widget-documents" class="tab-pane hidden" aria-label="Documents">
+      <div class="doc-cat-tabs" role="tablist" aria-label="Document Categories">
+        <button type="button" class="doc-cat-tab active" data-doc-cat="dossiers">Dossiers</button>
+        <button type="button" class="doc-cat-tab" data-doc-cat="docx">Docs</button>
+        <button type="button" class="doc-cat-tab" data-doc-cat="pptx">PPTX</button>
+        <button type="button" class="doc-cat-tab" data-doc-cat="xlsx">XLSX</button>
+      </div>
+
+      <div id="docListSection">
+        <div class="card doc-search-card">
+          <div class="inv-controls">
+            <input id="docSearchInput" type="search" class="search-input" placeholder="Search documents…" autocomplete="off" />
+            <button id="docRefreshBtn" type="button" class="btn-ghost-sm">Refresh</button>
+          </div>
+        </div>
+        <div id="documentsList" class="item-list">
+          <div class="empty-state">No saved documents yet.</div>
+        </div>
+      </div>
+
+      <div id="docPreviewPanel" class="doc-preview-panel hidden">
+        <div class="doc-preview-toolbar">
+          <button id="docPreviewBackBtn" type="button" class="btn-ghost-sm">← Back</button>
+          <div id="docPreviewTitle" class="doc-preview-title">Document</div>
+          <button id="docPreviewSyncBtn" type="button" class="btn-secondary doc-sync-btn">☁️ Sync to Drive</button>
+          <a id="docPreviewDriveLink" class="btn-primary doc-drive-link hidden" target="_blank" rel="noopener noreferrer">Open in Drive</a>
+        </div>
+        <div id="docPreviewBody" class="doc-preview-body"></div>
       </div>
     </section>
 
@@ -170,6 +205,24 @@
       </div>
     </section>
   </main>
+
+  <!-- Bigger Floating Hold-to-Talk Mic Button Above Input Bar (HUD Tab) -->
+  <button id="hudMicBtn" type="button" class="hud-mic-fab hand-right" aria-label="Hold to Talk" title="Hold to Talk">🎙️</button>
+
+  <!-- Fixed Thumb-Friendly Remote Control Bar (HUD Tab) -->
+  <div id="hudControlBar" class="hud-control-bar" aria-label="Remote Control">
+    <form id="hudTextForm" class="hud-text-form" autocomplete="off">
+      <input
+        id="hudTextInput"
+        type="text"
+        class="hud-text-input"
+        placeholder="Message Aether..."
+        maxlength="1000"
+        aria-label="Message Aether"
+      />
+      <button id="hudSendBtn" type="submit" class="hud-send-btn" aria-label="Send message" title="Send message">➤</button>
+    </form>
+  </div>
 
   <!-- Dynamically Rendered Bottom Tab Bar -->
   <nav id="companion-tab-bar" class="bottom-nav" aria-label="Companion Sections"></nav>

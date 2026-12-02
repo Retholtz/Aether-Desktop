@@ -202,16 +202,19 @@ def _build_base_matrix(version: int) -> Tuple[List[List[int]], List[List[bool]]]
         if not func[i][6]:
             _set(i, 6, bit)
 
-    # Alignment patterns
+    # Alignment patterns (skip only the 3 finder corners, NOT timing-line intersections on V7+)
     coords = _VERSION_SPECS_M[version][3]
-    for r_c in coords:
-        for c_c in coords:
-            if func[r_c][c_c]:
-                continue
-            for dr in range(-2, 3):
-                for dc in range(-2, 3):
-                    val = 1 if (abs(dr) == 2 or abs(dc) == 2 or (dr == 0 and dc == 0)) else 0
-                    _set(r_c + dr, c_c + dc, val)
+    if coords:
+        first_c, last_c = coords[0], coords[-1]
+        finder_corners = {(first_c, first_c), (first_c, last_c), (last_c, first_c)}
+        for r_c in coords:
+            for c_c in coords:
+                if (r_c, c_c) in finder_corners:
+                    continue
+                for dr in range(-2, 3):
+                    for dc in range(-2, 3):
+                        val = 1 if (abs(dr) == 2 or abs(dc) == 2 or (dr == 0 and dc == 0)) else 0
+                        _set(r_c + dr, c_c + dc, val)
 
     # Dark module
     _set(4 * version + 9, 8, 1)

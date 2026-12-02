@@ -327,6 +327,188 @@ class TestDocumentsHubAndXlsx(unittest.TestCase):
         self.assertTrue(os.path.isfile(res_dx["file_path"]))
         self.assertFalse(os.path.exists(dx_fp))
 
+    def test_drive_sync_ledger_lifecycle_and_enrichment(self):
+        """Verifies unsynced -> synced -> outdated -> rename migration -> delete cleanup across dossiers & docx."""
+        import docx as _docx
+        from core.document_viewer import (
+            delete_document_file,
+            get_document_details,
+            get_drive_sync_entry,
+            list_documents,
+            record_drive_sync,
+            record_drive_sync_for_path,
+            rename_document_file,
+        )
+
+        dossiers_dir = os.path.join(self.temp_dir, "data", "dossiers")
+        md_name = "20261126_090000_Diabetes_Dossier.md"
+        md_fp = os.path.join(dossiers_dir, md_name)
+        with open(md_fp, "w", encoding="utf-8") as f:
+            f.write("# Inpatient Diabetes Dossier\n\nInitial version.\n")
+
+        dx_name = "20261126_090001_Insulin_Order_Set.docx"
+        dx_fp = os.path.join(self.temp_dir, "data", "docx", dx_name)
+        d = _docx.Document()
+        d.add_paragraph("Insulin Drip Protocol")
+        d.save(dx_fp)
+
+        with patch("tools.dossier_exporter.DOSSIER_DIR", dossiers_dir):
+            # 1. Initially unsynced
+            dos_list = list_documents("dossiers")
+            self.assertEqual(len(dos_list), 1)
+            self.assertFalse(dos_list[0]["drive_synced"])
+            self.assertEqual(dos_list[0]["drive_sync_state"], "unsynced")
+            self.assertEqual(dos_list[0]["drive_url"], "")
+
+            dx_list = list_documents("docx")
+            self.assertEqual(dx_list[0]["drive_sync_state"], "unsynced")
+
+            # 2. Record sync -> synced
+            record_drive_sync(
+                "dossiers",
+                md_name,
+                drive_file_id="gdoc_dos_1",
+                drive_url="https://docs.google.com/document/d/gdoc_dos_1/edit",
+                drive_folder="Aether/dossiers",
+                drive_title="Diabetes Dossier",
+                file_path=md_fp,
+            )
+            record_drive_sync_for_path(
+                dx_fp,
+                drive_file_id="gdoc_dx_1",
+                drive_url="https://docs.google.com/document/d/gdoc_dx_1/edit",
+                drive_folder="Aether/docs",
+                drive_title="Insulin Order Set",
+            )
+
+            dos_det = get_document_details("dossiers", md_name)
+            self.assertEqual(dos_det["status"], "success")
+            self.assertTrue(dos_det["document"]["drive_synced"])
+            self.assertEqual(dos_det["document"]["drive_sync_state"], "synced")
+            self.assertEqual(dos_det["document"]["drive_file_id"], "gdoc_dos_1")
+
+            dx_det = get_document_details("docx", dx_name)
+            self.assertEqual(dx_det["document"]["drive_sync_state"], "synced")
+            self.assertEqual(dx_det["document"]["drive_file_id"], "gdoc_dx_1")
+
+            # 3. Local edit -> outdated (size & mtime change)
+            with open(md_fp, "a", encoding="utf-8") as f:
+                f.write("\nAdded hypoglycemia protocol update.\n")
+            os.utime(md_fp, (os.path.getatime(md_fp), os.path.getmtime(md_fp) + 10.0))
+
+            dos_after_edit = list_documents("dossiers")
+            self.assertTrue(dos_after_edit[0]["drive_synced"])
+            self.assertEqual(dos_after_edit[0]["drive_sync_state"], "outdated")
+            self.assertEqual(dos_after_edit[0]["drive_file_id"], "gdoc_dos_1")
+
+            # 4. Rename preserves entry & stays outdated under new filename
+            ren = rename_document_file("dossiers", md_name, "Diabetes Management Updated")
+            self.assertEqual(ren["status"], "success")
+            new_md_name = ren["new_filename"]
+            self.assertIsNone(get_drive_sync_entry("dossiers", md_name))
+            migrated = get_drive_sync_entry("dossiers", new_md_name)
+            self.assertIsNotNone(migrated)
+            self.assertEqual(migrated["drive_file_id"], "gdoc_dos_1")
+            dos_after_ren = list_documents("dossiers")
+            self.assertEqual(dos_after_ren[0]["drive_sync_state"], "outdated")
+
+            # 5. Delete cleans up ledger entry
+            del_dos = delete_document_file("dossiers", new_md_name)
+            self.assertEqual(del_dos["status"], "success")
+            self.assertIsNone(get_drive_sync_entry("dossiers", new_md_name))
+            del_dx = delete_document_file("docx", dx_name)
+            self.assertEqual(del_dx["status"], "success")
+            self.assertIsNone(get_drive_sync_entry("docx", dx_name))
+
+    def test_oauth_drive_upload_dedup_and_patch_in_place(self):
+        """Verifies OAuthManager deduplicates uploads via PATCH (without parents) and falls back on 404."""
+        import json as _json
+        from core.oauth_manager import OAuthManager
+
+        mgr = OAuthManager()
+        md_fp = os.path.join(self.temp_dir, "data", "dossiers", "20261126_113100_Inpatient_Diabetes.md")
+        with open(md_fp, "w", encoding="utf-8") as f:
+            f.write("# Inpatient Diabetes\n\nContent.\n")
+
+        def _fake_resp(status_code: int, payload: dict):
+            r = MagicMock()
+            r.status_code = status_code
+            r.ok = 200 <= status_code < 300
+            r.content = _json.dumps(payload).encode("utf-8")
+            r.text = r.content.decode("utf-8")
+            r.json.return_value = payload
+            return r
+
+        with patch.object(mgr, "_google_headers", return_value={"Authorization": "Bearer test_tok"}), \
+             patch.object(mgr, "_resolve_aether_drive_folder", return_value=("folder_dos_1", "Aether/dossiers")):
+
+            # Case 1: Fresh upload -> no Drive match -> POST with parents, updated=False
+            with patch("core.oauth_manager.requests.get", return_value=_fake_resp(200, {"files": []})) as mock_get, \
+                 patch("core.oauth_manager.requests.post", return_value=_fake_resp(200, {
+                     "id": "file_new_1", "name": "Inpatient Diabetes", "webViewLink": "https://docs.google.com/document/d/file_new_1/edit"
+                 })) as mock_post, \
+                 patch("core.oauth_manager.requests.patch") as mock_patch:
+                res1 = mgr.upload_docx_to_google_docs(md_fp, title="Inpatient Diabetes", folder_category="dossiers")
+                self.assertTrue(res1["success"])
+                self.assertFalse(res1["updated"])
+                self.assertEqual(res1["file_id"], "file_new_1")
+                mock_get.assert_called_once()
+                mock_post.assert_called_once()
+                mock_patch.assert_not_called()
+                post_body = mock_post.call_args.kwargs["data"].decode("utf-8", errors="ignore")
+                self.assertIn('"parents": ["folder_dos_1"]', post_body)
+
+            # Case 2: Repeat upload with existing_file_id -> PATCH in-place without parents
+            with patch("core.oauth_manager.requests.get") as mock_get, \
+                 patch("core.oauth_manager.requests.post") as mock_post, \
+                 patch("core.oauth_manager.requests.patch", return_value=_fake_resp(200, {
+                     "id": "file_new_1", "name": "Inpatient Diabetes", "webViewLink": "https://docs.google.com/document/d/file_new_1/edit", "trashed": False
+                 })) as mock_patch:
+                res2 = mgr.upload_docx_to_google_docs(
+                    md_fp, title="Inpatient Diabetes", folder_category="dossiers", existing_file_id="file_new_1"
+                )
+                self.assertTrue(res2["success"])
+                self.assertTrue(res2["updated"])
+                self.assertEqual(res2["file_id"], "file_new_1")
+                mock_get.assert_not_called()
+                mock_post.assert_not_called()
+                mock_patch.assert_called_once()
+                self.assertTrue(mock_patch.call_args.args[0].endswith("/files/file_new_1"))
+                patch_body = mock_patch.call_args.kwargs["data"].decode("utf-8", errors="ignore")
+                self.assertNotIn('"parents"', patch_body)
+
+            # Case 3: No ledger existing_file_id, but Drive folder already has matching file -> PATCH instead of POST duplicate
+            with patch("core.oauth_manager.requests.get", return_value=_fake_resp(200, {
+                "files": [{"id": "file_existing_nov26", "name": "Inpatient Diabetes"}]
+            })) as mock_get, \
+                 patch("core.oauth_manager.requests.post") as mock_post, \
+                 patch("core.oauth_manager.requests.patch", return_value=_fake_resp(200, {
+                     "id": "file_existing_nov26", "name": "Inpatient Diabetes", "webViewLink": "https://docs.google.com/document/d/file_existing_nov26/edit", "trashed": False
+                 })) as mock_patch:
+                res3 = mgr.upload_docx_to_google_docs(md_fp, title="Inpatient Diabetes", folder_category="dossiers")
+                self.assertTrue(res3["success"])
+                self.assertTrue(res3["updated"])
+                self.assertEqual(res3["file_id"], "file_existing_nov26")
+                mock_get.assert_called_once()
+                mock_patch.assert_called_once()
+                self.assertTrue(mock_patch.call_args.args[0].endswith("/files/file_existing_nov26"))
+                mock_post.assert_not_called()
+
+            # Case 4: Stale existing_file_id (404) & no Drive match -> cleanly falls back to POST
+            with patch("core.oauth_manager.requests.get", return_value=_fake_resp(200, {"files": []})), \
+                 patch("core.oauth_manager.requests.patch", return_value=_fake_resp(404, {"error": "not found"})) as mock_patch, \
+                 patch("core.oauth_manager.requests.post", return_value=_fake_resp(200, {
+                     "id": "file_recreated_2", "name": "Inpatient Diabetes", "webViewLink": "https://docs.google.com/document/d/file_recreated_2/edit"
+                 })) as mock_post:
+                res4 = mgr.upload_docx_to_google_docs(
+                    md_fp, title="Inpatient Diabetes", folder_category="dossiers", existing_file_id="stale_deleted_id"
+                )
+                self.assertTrue(res4["success"])
+                self.assertFalse(res4["updated"])
+                self.assertEqual(res4["file_id"], "file_recreated_2")
+                mock_patch.assert_called_once()
+                mock_post.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

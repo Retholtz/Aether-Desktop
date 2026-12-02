@@ -17,8 +17,10 @@ from __future__ import annotations
 import base64
 import csv
 import html
+import json
 import os
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -29,6 +31,7 @@ logger = get_logger("DocumentViewer")
 
 # Process-wide state tracking whichever document is currently open in the Documents viewer panel
 _ACTIVE_VIEWER_DOC: Optional[Dict[str, str]] = None
+_DRIVE_SYNC_LEDGER_LOCK = threading.RLock()
 
 
 def find_matching_lecture_spec(filename: str = "", category: str = "pptx") -> Optional[str]:
@@ -208,6 +211,208 @@ def safe_document_path(category: str, filename: str) -> Optional[str]:
     return candidate
 
 
+def _get_drive_sync_ledger_path() -> str:
+    """Returns the resolved path to the machine-local Google Drive document sync ledger."""
+    return os.path.abspath(user_data_path("data", "drive_sync_ledger.json"))
+
+
+def _drive_sync_key(category: str, filename: str) -> str:
+    return f"{normalize_category(category)}::{os.path.basename(str(filename or '').strip())}"
+
+
+def _load_drive_sync_ledger() -> Dict[str, Dict[str, Any]]:
+    """Loads the persisted document sync ledger safely (returning `{}` if missing or corrupt)."""
+    ledger_path = _get_drive_sync_ledger_path()
+    with _DRIVE_SYNC_LEDGER_LOCK:
+        if not os.path.isfile(ledger_path):
+            return {}
+        try:
+            with open(ledger_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return {str(k): v for k, v in data.items() if isinstance(v, dict)}
+        except Exception as e:
+            logger.warning(f"[DOC_VIEWER] Failed reading Drive sync ledger: {e}")
+        return {}
+
+
+def _save_drive_sync_ledger(entries: Dict[str, Dict[str, Any]]) -> None:
+    """Atomically persists the document sync ledger."""
+    ledger_path = _get_drive_sync_ledger_path()
+    parent_dir = os.path.dirname(ledger_path)
+    tmp_path = f"{ledger_path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    with _DRIVE_SYNC_LEDGER_LOCK:
+        os.makedirs(parent_dir, exist_ok=True)
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(entries, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, ledger_path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+
+def get_drive_sync_entry(category: str, filename: str) -> Optional[Dict[str, Any]]:
+    """Returns the persisted Drive sync record for `(category, filename)`, if present."""
+    key = _drive_sync_key(category, filename)
+    entry = _load_drive_sync_ledger().get(key)
+    return dict(entry) if isinstance(entry, dict) else None
+
+
+def record_drive_sync(
+    category: str,
+    filename: str,
+    *,
+    drive_file_id: str,
+    drive_url: str,
+    drive_folder: str = "",
+    drive_title: str = "",
+    file_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Records a successful Google Drive sync for a document under `(category, filename)`."""
+    cat = normalize_category(category)
+    base_name = os.path.basename(str(filename or "").strip())
+    resolved_fp = os.path.abspath(os.path.expanduser(file_path)) if file_path else safe_document_path(cat, base_name)
+    synced_mtime = 0.0
+    synced_size: Optional[int] = None
+    if resolved_fp and os.path.isfile(resolved_fp):
+        try:
+            st = os.stat(resolved_fp)
+            synced_mtime = float(st.st_mtime)
+            synced_size = int(st.st_size)
+        except OSError:
+            pass
+
+    entry: Dict[str, Any] = {
+        "category": cat,
+        "filename": base_name,
+        "drive_file_id": str(drive_file_id or "").strip(),
+        "drive_url": str(drive_url or "").strip(),
+        "drive_folder": str(drive_folder or "").strip(),
+        "drive_title": str(drive_title or "").strip(),
+        "synced_mtime": synced_mtime,
+        "synced_size": synced_size,
+        "synced_at": time.time(),
+    }
+    key = _drive_sync_key(cat, base_name)
+    with _DRIVE_SYNC_LEDGER_LOCK:
+        ledger = _load_drive_sync_ledger()
+        ledger[key] = entry
+        _save_drive_sync_ledger(ledger)
+    return dict(entry)
+
+
+def record_drive_sync_for_path(
+    file_path: str,
+    *,
+    drive_file_id: str,
+    drive_url: str,
+    drive_folder: str = "",
+    drive_title: str = "",
+) -> Optional[Dict[str, Any]]:
+    """Records a Drive sync if `file_path` resides directly inside one of Aether's 4 document directories."""
+    raw_fp = str(file_path or "").strip()
+    if not raw_fp:
+        return None
+    abs_fp = os.path.abspath(os.path.expanduser(raw_fp))
+    doc_dir = os.path.normcase(os.path.dirname(abs_fp))
+    for cat in DOC_CATEGORIES:
+        cat_dir = os.path.normcase(os.path.abspath(get_category_dir(cat, ensure_exists=False)))
+        if doc_dir == cat_dir:
+            return record_drive_sync(
+                cat,
+                os.path.basename(abs_fp),
+                drive_file_id=drive_file_id,
+                drive_url=drive_url,
+                drive_folder=drive_folder,
+                drive_title=drive_title,
+                file_path=abs_fp,
+            )
+    return None
+
+
+def remove_drive_sync_entry(category: str, filename: str) -> None:
+    """Removes a document's entry from the Drive sync ledger after local deletion."""
+    key = _drive_sync_key(category, filename)
+    with _DRIVE_SYNC_LEDGER_LOCK:
+        ledger = _load_drive_sync_ledger()
+        if key in ledger:
+            del ledger[key]
+            _save_drive_sync_ledger(ledger)
+
+
+def rename_drive_sync_entry(category: str, old_filename: str, new_filename: str) -> None:
+    """Migrates a ledger entry to the new filename after rename, keeping old synced_mtime so it marks outdated."""
+    cat = normalize_category(category)
+    old_key = _drive_sync_key(cat, old_filename)
+    new_base = os.path.basename(str(new_filename or "").strip())
+    new_key = _drive_sync_key(cat, new_base)
+    with _DRIVE_SYNC_LEDGER_LOCK:
+        ledger = _load_drive_sync_ledger()
+        entry = ledger.pop(old_key, None)
+        if isinstance(entry, dict):
+            updated = dict(entry)
+            updated["category"] = cat
+            updated["filename"] = new_base
+            ledger[new_key] = updated
+            _save_drive_sync_ledger(ledger)
+
+
+def compute_drive_sync_fields(
+    category: str,
+    filename: str,
+    current_mtime: float,
+    current_size: Optional[int] = None,
+    ledger_entries: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Computes `drive_synced`, `drive_sync_state` (`unsynced`/`synced`/`outdated`), and Drive link metadata."""
+    entries = ledger_entries if isinstance(ledger_entries, dict) else _load_drive_sync_ledger()
+    entry = entries.get(_drive_sync_key(category, filename))
+    if not isinstance(entry, dict):
+        return {
+            "drive_synced": False,
+            "drive_sync_state": "unsynced",
+            "drive_file_id": "",
+            "drive_url": "",
+            "drive_folder": "",
+            "drive_synced_at": 0.0,
+        }
+
+    drive_file_id = str(entry.get("drive_file_id") or "").strip()
+    drive_url = str(entry.get("drive_url") or "").strip()
+    if not drive_file_id and not drive_url:
+        return {
+            "drive_synced": False,
+            "drive_sync_state": "unsynced",
+            "drive_file_id": "",
+            "drive_url": "",
+            "drive_folder": "",
+            "drive_synced_at": 0.0,
+        }
+
+    synced_mtime = float(entry.get("synced_mtime") or 0.0)
+    cur_mtime = float(current_mtime or 0.0)
+    mtime_unchanged = abs(cur_mtime - synced_mtime) <= 1.5
+
+    synced_size = entry.get("synced_size")
+    size_unchanged = True
+    if isinstance(current_size, int) and isinstance(synced_size, int):
+        size_unchanged = current_size == synced_size
+
+    state = "synced" if (mtime_unchanged and size_unchanged) else "outdated"
+    return {
+        "drive_synced": True,
+        "drive_sync_state": state,
+        "drive_file_id": drive_file_id,
+        "drive_url": drive_url,
+        "drive_folder": str(entry.get("drive_folder") or "").strip(),
+        "drive_synced_at": float(entry.get("synced_at") or 0.0),
+    }
+
+
 def _format_size(num_bytes: int) -> str:
     if num_bytes < 1024:
         return f"{num_bytes} B"
@@ -285,12 +490,25 @@ def _quick_office_summary(category: str, filepath: str) -> Tuple[str, str]:
 def list_documents(category: str = "dossiers", query: Optional[str] = None) -> List[Dict[str, Any]]:
     """Lists all documents in the selected category folder, newest first."""
     cat = normalize_category(category)
+    ledger = _load_drive_sync_ledger()
     if cat == "dossiers":
         from tools.dossier_exporter import list_dossiers
         items = list_dossiers(query=query)
         for it in items:
             it["doc_type"] = "dossiers"
             it["meta_summary"] = f"{it.get('word_count', 0)} words · {str(it.get('category', 'general')).upper()}"
+            fname = str(it.get("filename") or "")
+            fpath = safe_document_path("dossiers", fname)
+            cur_size = os.path.getsize(fpath) if fpath and os.path.isfile(fpath) else None
+            it.update(
+                compute_drive_sync_fields(
+                    "dossiers",
+                    fname,
+                    float(it.get("mtime") or 0.0),
+                    current_size=cur_size,
+                    ledger_entries=ledger,
+                )
+            )
         return items
 
     folder = get_category_dir(cat, ensure_exists=True)
@@ -309,6 +527,7 @@ def list_documents(category: str = "dossiers", query: Optional[str] = None) -> L
         preview, meta_summary = _quick_office_summary(cat, fpath)
         if q and not (q in title.lower() or q in fname.lower() or q in preview.lower()):
             continue
+        size_bytes = os.path.getsize(fpath)
         results.append({
             "doc_type": cat,
             "filename": fname,
@@ -318,9 +537,16 @@ def list_documents(category: str = "dossiers", query: Optional[str] = None) -> L
             "date": date_str,
             "time": time_str,
             "mtime": mtime,
-            "size_bytes": os.path.getsize(fpath),
+            "size_bytes": size_bytes,
             "meta_summary": meta_summary,
             "category": cat.upper(),
+            **compute_drive_sync_fields(
+                cat,
+                fname,
+                mtime,
+                current_size=size_bytes,
+                ledger_entries=ledger,
+            ),
         })
 
     results.sort(key=lambda x: x.get("mtime", 0), reverse=True)
@@ -914,6 +1140,16 @@ def get_document_details(category: str, filename: str) -> Dict[str, Any]:
             d = res["dossier"]
             d["doc_type"] = "dossiers"
             d["meta_summary"] = f"{d.get('date', '')} {d.get('time', '')} · {str(d.get('category', 'general')).upper()} · {d.get('word_count', 0)} words"
+            fp = d.get("file_path") or ""
+            cur_size = os.path.getsize(fp) if fp and os.path.isfile(fp) else None
+            d.update(
+                compute_drive_sync_fields(
+                    "dossiers",
+                    str(d.get("filename") or filename),
+                    float(d.get("mtime") or 0.0),
+                    current_size=cur_size,
+                )
+            )
             return {"status": "success", "document": d}
         return {"status": "error", "message": res.get("message", "Dossier not found.")}
 
@@ -923,6 +1159,7 @@ def get_document_details(category: str, filename: str) -> Dict[str, Any]:
 
     title = _clean_title_from_filename(filename)
     date_str, time_str, mtime = _extract_datetime_from_file(fpath, filename)
+    size_bytes = os.path.getsize(fpath)
 
     try:
         if cat == "docx":
@@ -937,11 +1174,12 @@ def get_document_details(category: str, filename: str) -> Dict[str, Any]:
         logger.error(f"[DOC_VIEWER] Failed rendering {cat}/{filename}: {e}")
         return {"status": "error", "message": f"Could not render {filename}: {e}"}
 
+    base_name = os.path.basename(fpath)
     return {
         "status": "success",
         "document": {
             "doc_type": cat,
-            "filename": os.path.basename(fpath),
+            "filename": base_name,
             "file_path": fpath,
             "title": title,
             "date": date_str,
@@ -952,6 +1190,7 @@ def get_document_details(category: str, filename: str) -> Dict[str, Any]:
             "rendered_html": rendered_html,
             "plain_text": plain_text,
             "content_markdown": plain_text,
+            **compute_drive_sync_fields(cat, base_name, mtime, current_size=size_bytes),
         },
     }
 
@@ -962,7 +1201,10 @@ def delete_document_file(category: str, filename: str) -> Dict[str, Any]:
     clear_active_viewer_document(filename)
     if cat == "dossiers":
         from tools.dossier_exporter import delete_dossier_file
-        return delete_dossier_file(filename)
+        res = delete_dossier_file(filename)
+        if res.get("status") == "success":
+            remove_drive_sync_entry(cat, res.get("filename") or filename)
+        return res
 
     fpath = safe_document_path(cat, filename)
     if not fpath or not os.path.isfile(fpath):
@@ -970,6 +1212,7 @@ def delete_document_file(category: str, filename: str) -> Dict[str, Any]:
     try:
         base_name = os.path.basename(fpath)
         os.remove(fpath)
+        remove_drive_sync_entry(cat, base_name)
         logger.info(f"[DOC_VIEWER] Deleted {cat} file: {fpath}")
 
         # Prevent stale lecture_spec revival: if this deleted .pptx/.docx belonged to an outputs/<job_id>/
@@ -1077,6 +1320,10 @@ def rename_document_file(category: str, filename: str, new_title: str) -> Dict[s
                                 os.rename(old_job_copy, new_job_copy)
             except Exception as sync_err:
                 logger.debug(f"[DOC_VIEWER] Output mirror rename skipped: {sync_err}")
+
+        # Migrate any existing Drive sync ledger entry to the new filename
+        if new_base != old_base:
+            rename_drive_sync_entry(cat, old_base, new_base)
 
         # Refresh active viewer document state if this file is currently open
         active = get_active_viewer_document()

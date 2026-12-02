@@ -1,12 +1,23 @@
 (() => {
   'use strict';
 
-  const STATE_LABELS = {
-    standby: 'STANDBY',
-    listening: 'LISTENING',
-    hearing: 'HEARING',
-    transcribing: 'TRANSCRIBING',
-    speaking: 'SPEAKING',
+  const HUD_STATE_META = {
+    standby: { label: 'Standby', colorKey: 'standby' },
+    listening: { label: 'Listening', colorKey: 'listening' },
+    hearing: { label: 'Listening', colorKey: 'listening' },
+    transcribing: { label: 'Thinking', colorKey: 'thinking' },
+    thinking: { label: 'Thinking', colorKey: 'thinking' },
+    executing: { label: 'Executing', colorKey: 'executing' },
+    tool: { label: 'Executing', colorKey: 'executing' },
+    speaking: { label: 'Speaking', colorKey: 'speaking' },
+  };
+
+  const DEFAULT_HUD_COLORS = {
+    standby: '#8e9bb0',
+    listening: '#00d2ff',
+    thinking: '#bd00ff',
+    executing: '#ff9f1c',
+    speaking: '#06d6a0',
   };
 
   const UNIVERSAL_HUD_TAB = {
@@ -19,6 +30,7 @@
 
   const WIDGET_PANES = {
     hud: 'pane-hud',
+    documents: 'pane-widget-documents',
     inventory: 'pane-widget-inventory',
     plotter: 'pane-widget-plotter',
     projects: 'pane-widget-projects',
@@ -34,6 +46,12 @@
     companionTabs: [UNIVERSAL_HUD_TAB],
     tabData: {},
     activeTabId: 'hud',
+    selectedDocCategory: 'dossiers',
+    docSearch: '',
+    docsList: [],
+    previewDoc: null,
+    micHandedness: 'right',
+    hudColors: { ...DEFAULT_HUD_COLORS },
     selectedRouteType: 'neutron',
     selectedTtrpgCharId: '',
     ttrpgInvSearch: '',
@@ -45,6 +63,19 @@
     pingTimer: null,
     wakeLock: null,
     wakeEnabled: false,
+    wakeLockPending: false,
+    authMode: 'pin',
+    lockoutTimer: null,
+    phoneTtsEnabled: false,
+    desiredPhoneTts: false,
+    hadWsDisconnect: false,
+    needsAudioGesture: false,
+    audioCtx: null,
+    nextPlayTime: 0,
+    activeSources: [],
+    ttsSampleRate: 24000,
+    isAiSpeaking: false,
+    lastStatusObj: { state: 'standby', message: '' },
   };
 
   function escapeHtml(str) {
@@ -75,18 +106,87 @@
     else lbl.textContent = 'Disconnected';
   }
 
-  function showPinModal(show, errorMsg = '') {
+  function clearLockoutCountdown() {
+    if (state.lockoutTimer) {
+      clearInterval(state.lockoutTimer);
+      state.lockoutTimer = null;
+    }
+    const submitBtn = document.getElementById('pinSubmitBtn');
+    const inp = document.getElementById('pinInput');
+    if (submitBtn) submitBtn.disabled = false;
+    if (inp) inp.disabled = false;
+  }
+
+  function startLockoutCountdown(seconds) {
+    clearLockoutCountdown();
+    let remaining = Math.max(1, parseInt(seconds || 0, 10));
+    const errEl = document.getElementById('pinError');
+    const submitBtn = document.getElementById('pinSubmitBtn');
+    const inp = document.getElementById('pinInput');
+    if (submitBtn) submitBtn.disabled = true;
+    if (inp) inp.disabled = true;
+
+    const renderTick = () => {
+      const mins = Math.floor(remaining / 60);
+      const secs = remaining % 60;
+      const fmt = mins > 0 ? `${mins}m ${String(secs).padStart(2, '0')}s` : `${secs}s`;
+      if (errEl) {
+        errEl.textContent = `Too many failed attempts. Locked out for ${fmt}.`;
+        errEl.classList.remove('hidden');
+      }
+      if (remaining <= 0) {
+        clearLockoutCountdown();
+        if (errEl) {
+          errEl.textContent = '';
+          errEl.classList.add('hidden');
+        }
+      }
+      remaining -= 1;
+    };
+    renderTick();
+    state.lockoutTimer = setInterval(renderTick, 1000);
+  }
+
+  function showPinModal(show, errorMsg = '', mode = null) {
     const modal = document.getElementById('pinModal');
     const errEl = document.getElementById('pinError');
+    const titleEl = document.getElementById('pinTitle');
+    const subEl = document.getElementById('pinSubtitle');
+    const inp = document.getElementById('pinInput');
+    const submitBtn = document.getElementById('pinSubmitBtn');
+    const backBtn = document.getElementById('pinBackBtn');
     if (!modal) return;
+
+    if (mode === 'pin' || mode === '2fa') {
+      state.authMode = mode;
+    }
+    const is2fa = state.authMode === '2fa';
+
+    if (titleEl) {
+      titleEl.textContent = is2fa ? 'Google Authenticator (2FA)' : 'Enter 6-Digit PIN';
+    }
+    if (subEl) {
+      subEl.textContent = is2fa
+        ? 'Enter the 6-digit code from your authenticator app.'
+        : 'Scan the QR code in Desktop Settings or enter the 6-digit PIN shown on your PC.';
+    }
+    if (submitBtn) {
+      submitBtn.textContent = is2fa ? 'Verify 2FA Code' : 'Unlock Companion';
+    }
+    if (backBtn) {
+      backBtn.classList.toggle('hidden', !is2fa);
+    }
+
     modal.classList.toggle('hidden', !show);
-    if (errEl) {
+    if (!show) {
+      clearLockoutCountdown();
+    }
+    if (errEl && !state.lockoutTimer) {
       errEl.textContent = errorMsg;
       errEl.classList.toggle('hidden', !errorMsg);
     }
-    if (show) {
-      const inp = document.getElementById('pinInput');
-      if (inp) inp.focus();
+    if (show && inp) {
+      inp.focus();
     }
   }
 
@@ -101,13 +201,21 @@
   }
 
   async function apiFetch(path, options = {}) {
+    const headers = options.body instanceof FormData
+      ? { ...(options.headers || {}) }
+      : { 'Content-Type': 'application/json', ...(options.headers || {}) };
     const resp = await fetch(path, {
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
       ...options,
+      headers,
     });
     if (resp.status === 401) {
-      showPinModal(true);
+      let nextMode = 'pin';
+      try {
+        const body = await resp.clone().json();
+        if (body && body.requires_2fa) nextMode = '2fa';
+      } catch (_) {}
+      showPinModal(true, '', nextMode);
       throw new Error('Unauthorized');
     }
     return resp;
@@ -133,35 +241,81 @@
   }
 
   // Wake Lock
-  async function requestWakeLock() {
+  function hasActiveWakeLock() {
+    return Boolean(state.wakeLock && !state.wakeLock.released);
+  }
+
+  async function requestWakeLock(opts = {}) {
+    const silent = Boolean(opts && opts.silent);
+    const reacquireOnly = Boolean(opts && opts.reacquireOnly);
     if (!('wakeLock' in navigator)) {
-      showToast('Screen Wake Lock not supported on this browser');
+      if (!silent) showToast('Screen Wake Lock not supported on this browser');
       return false;
     }
-    try {
-      state.wakeLock = await navigator.wakeLock.request('screen');
-      state.wakeLock.addEventListener('release', () => {
-        if (!state.wakeEnabled) updateWakeButton();
-      });
+    if (hasActiveWakeLock()) {
       state.wakeEnabled = true;
       updateWakeButton();
       return true;
-    } catch (_) {
-      state.wakeEnabled = false;
-      updateWakeButton();
+    }
+    if (state.wakeLockPending) return false;
+    if (document.visibilityState !== 'visible') {
+      if (!reacquireOnly) {
+        state.wakeEnabled = true;
+        updateWakeButton();
+      }
       return false;
+    }
+
+    state.wakeLockPending = true;
+    try {
+      const sentinel = await navigator.wakeLock.request('screen');
+      if (reacquireOnly && !state.wakeEnabled) {
+        try {
+          await sentinel.release();
+        } catch (_) {}
+        return false;
+      }
+      state.wakeLock = sentinel;
+      state.wakeEnabled = true;
+      sentinel.addEventListener('release', () => {
+        if (state.wakeLock === sentinel) {
+          state.wakeLock = null;
+        }
+        updateWakeButton();
+      });
+      updateWakeButton();
+      return true;
+    } catch (_) {
+      state.wakeLock = null;
+      if (!reacquireOnly) {
+        state.wakeEnabled = false;
+      }
+      updateWakeButton();
+      if (!silent) {
+        showToast('Could not keep screen awake (check Battery Saver)');
+      }
+      return false;
+    } finally {
+      state.wakeLockPending = false;
     }
   }
 
   async function releaseWakeLock() {
     state.wakeEnabled = false;
-    if (state.wakeLock) {
+    const lock = state.wakeLock;
+    state.wakeLock = null;
+    if (lock) {
       try {
-        await state.wakeLock.release();
+        await lock.release();
       } catch (_) {}
-      state.wakeLock = null;
     }
     updateWakeButton();
+  }
+
+  function reacquireWakeLockIfNeeded() {
+    if (state.wakeEnabled && !hasActiveWakeLock() && document.visibilityState === 'visible') {
+      requestWakeLock({ silent: true, reacquireOnly: true });
+    }
   }
 
   function updateWakeButton() {
@@ -173,11 +327,49 @@
     txt.textContent = state.wakeEnabled ? 'Awake: On' : 'Awake: Off';
   }
 
+  function isPinModalHidden() {
+    const modal = document.getElementById('pinModal');
+    return !modal || modal.classList.contains('hidden');
+  }
+
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.wakeEnabled && !state.wakeLock) {
-      requestWakeLock();
+    if (document.visibilityState !== 'visible') return;
+    reacquireWakeLockIfNeeded();
+    if (isPinModalHidden()) {
+      if (!state.ws || state.ws.readyState === WebSocket.CLOSED || state.ws.readyState === WebSocket.CLOSING) {
+        state.reconnectDelayMs = 1000;
+        connectWebSocket();
+      } else if (state.ws.readyState === WebSocket.OPEN) {
+        try {
+          state.ws.send(JSON.stringify({ type: 'ping' }));
+        } catch (_) {}
+        if (state.desiredPhoneTts && !state.phoneTtsEnabled) {
+          sendAudioRouteState(true);
+        }
+      }
+    }
+    if (state.desiredPhoneTts && state.audioCtx && state.audioCtx.state === 'suspended' && typeof state.audioCtx.resume === 'function') {
+      state.audioCtx.resume().catch(() => {});
     }
   });
+
+  window.addEventListener('focus', reacquireWakeLockIfNeeded);
+
+  window.addEventListener('online', () => {
+    if (isPinModalHidden() && (!state.ws || state.ws.readyState === WebSocket.CLOSED || state.ws.readyState === WebSocket.CLOSING)) {
+      state.reconnectDelayMs = 1000;
+      connectWebSocket();
+    }
+  });
+
+  document.addEventListener('pointerdown', () => {
+    reacquireWakeLockIfNeeded();
+    if ((state.phoneTtsEnabled || state.desiredPhoneTts) && state.audioCtx && state.audioCtx.state === 'suspended' && typeof state.audioCtx.resume === 'function') {
+      state.audioCtx.resume().then(() => {
+        state.needsAudioGesture = false;
+      }).catch(() => {});
+    }
+  }, { passive: true });
 
   // Dynamic Tab Bar Rendering
   function normalizeTabs(rawTabs) {
@@ -215,7 +407,9 @@
   function renderActiveTabWidget() {
     const tab = getActiveTabObj();
     const data = state.tabData[tab.id];
-    if (tab.widget === 'inventory') {
+    if (tab.widget === 'documents') {
+      renderDocumentsWidget(data);
+    } else if (tab.widget === 'inventory') {
       renderInventoryWidget(data);
     } else if (tab.widget === 'plotter') {
       renderPlotterWidget(data);
@@ -250,19 +444,58 @@
       btn.classList.toggle('active', btn.getAttribute('data-tab-id') === state.activeTabId);
     });
 
+    const isHud = target.widget === 'hud';
+    const hudBar = document.getElementById('hudControlBar');
+    if (hudBar) hudBar.classList.toggle('hidden', !isHud);
+    const micFab = document.getElementById('hudMicBtn');
+    if (micFab) micFab.classList.toggle('hidden', !isHud);
+
     renderActiveTabWidget();
   }
 
   // Renderers
+  function applyUiPrefs(prefs) {
+    if (!prefs || typeof prefs !== 'object') return;
+    if (prefs.mic_handedness === 'left' || prefs.mic_handedness === 'right') {
+      state.micHandedness = prefs.mic_handedness;
+      const micFab = document.getElementById('hudMicBtn');
+      if (micFab) {
+        micFab.classList.toggle('hand-left', state.micHandedness === 'left');
+        micFab.classList.toggle('hand-right', state.micHandedness !== 'left');
+      }
+    }
+    if (prefs.hud_colors && typeof prefs.hud_colors === 'object') {
+      state.hudColors = { ...DEFAULT_HUD_COLORS, ...prefs.hud_colors };
+      renderStatus(state.lastStatusObj);
+    }
+  }
+
   function renderStatus(statusObj) {
+    state.lastStatusObj = statusObj || { state: 'standby', message: '' };
     const st = String((statusObj && statusObj.state) || 'standby').toLowerCase();
-    const msg = String((statusObj && statusObj.message) || '');
-    const ring = document.getElementById('hudStateRing');
-    const lbl = document.getElementById('hudStateLabel');
-    const sub = document.getElementById('hudStateSub');
-    if (ring) ring.className = 'hud-state-ring ' + st;
-    if (lbl) lbl.textContent = STATE_LABELS[st] || st.toUpperCase();
-    if (sub) sub.textContent = msg || (st === 'standby' ? 'Ready' : st);
+    const msg = String((statusObj && statusObj.message) || '').toLowerCase();
+
+    let meta = HUD_STATE_META[st] || null;
+    if (!meta && msg.includes('execut')) meta = HUD_STATE_META.executing;
+    if (!meta && msg.includes('think')) meta = HUD_STATE_META.thinking;
+    if (!meta) meta = HUD_STATE_META.standby;
+
+    const colorHex = state.hudColors[meta.colorKey] || DEFAULT_HUD_COLORS[meta.colorKey] || '#8e9bb0';
+    const badge = document.getElementById('hudStateBadge');
+    const dot = document.getElementById('hudStateDot');
+    const txt = document.getElementById('hudStateBadgeText');
+    if (badge) {
+      badge.style.color = colorHex;
+      badge.style.borderColor = colorHex;
+      badge.style.boxShadow = meta.colorKey === 'standby' ? 'none' : `0 0 10px ${colorHex}44`;
+    }
+    if (dot) {
+      dot.style.background = colorHex;
+      dot.style.boxShadow = meta.colorKey === 'standby' ? 'none' : `0 0 6px ${colorHex}`;
+    }
+    if (txt) {
+      txt.textContent = meta.label;
+    }
   }
 
   function formatSpeakerBadge(item) {
@@ -321,9 +554,248 @@
   }
 
   function renderActiveGameHeader(gameObj) {
-    const badge = document.getElementById('activeGameBadge');
-    if (badge) {
-      badge.textContent = (gameObj && gameObj.title) || 'No Active Game';
+    // Active HUD state is rendered continuously in #hudStateBadge by renderStatus()
+    void gameObj;
+  }
+
+  function applyDocPreviewDriveState(doc) {
+    const driveLink = document.getElementById('docPreviewDriveLink');
+    const syncBtn = document.getElementById('docPreviewSyncBtn');
+    const driveUrl = doc && doc.drive_url ? String(doc.drive_url) : '';
+    const driveState = (doc && doc.drive_sync_state) || (doc && doc.drive_synced ? 'synced' : 'unsynced');
+
+    if (driveLink) {
+      if (driveUrl) {
+        driveLink.href = driveUrl;
+        driveLink.classList.remove('hidden');
+      } else {
+        driveLink.classList.add('hidden');
+        driveLink.removeAttribute('href');
+      }
+    }
+
+    if (syncBtn) {
+      syncBtn.disabled = false;
+      syncBtn.classList.remove('is-synced', 'is-outdated');
+      if (driveState === 'synced') {
+        syncBtn.textContent = '✓ Synced';
+        syncBtn.classList.add('is-synced');
+        syncBtn.title = 'Re-sync in place';
+      } else if (driveState === 'outdated') {
+        syncBtn.textContent = '↻ Update Drive';
+        syncBtn.classList.add('is-outdated');
+        syncBtn.title = 'Local edits detected — update existing Drive file';
+      } else {
+        syncBtn.textContent = '☁️ Sync to Drive';
+        syncBtn.title = 'Sync this document to Google Drive';
+      }
+    }
+  }
+
+  function renderDocumentsListItems(docs) {
+    const listEl = document.getElementById('documentsList');
+    if (!listEl) return;
+    const arr = Array.isArray(docs) ? docs : [];
+    const q = state.docSearch.trim().toLowerCase();
+    const filtered = q
+      ? arr.filter((d) => String(d.title || d.filename || '').toLowerCase().includes(q))
+      : arr;
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="empty-state">${q ? 'No matching documents.' : 'No saved documents in this category.'}</div>`;
+      return;
+    }
+    listEl.innerHTML = filtered.map((d) => {
+      const cat = state.selectedDocCategory || 'dossiers';
+      const title = escapeHtml(d.title || d.filename || 'Untitled');
+      const fname = escapeHtml(d.filename || '');
+      const meta = d.meta_summary || [d.date, d.time].filter(Boolean).join(' ') || fname;
+      const driveState = d.drive_sync_state || (d.drive_synced ? 'synced' : 'unsynced');
+      let actionsHtml = '';
+      if (driveState === 'synced') {
+        const chipHtml = d.drive_url
+          ? `<a class="doc-drive-chip synced" href="${escapeHtml(d.drive_url)}" target="_blank" rel="noopener noreferrer" data-drive-open="1">✓ Drive ↗</a>`
+          : `<span class="doc-drive-chip synced">✓ Synced</span>`;
+        actionsHtml = `${chipHtml}<button type="button" class="btn-secondary doc-resync-icon-btn" data-sync-doc="${fname}" data-doc-cat="${escapeHtml(cat)}" title="Re-sync in place">↻</button>`;
+      } else if (driveState === 'outdated') {
+        actionsHtml = `<button type="button" class="btn-secondary doc-sync-btn is-outdated" data-sync-doc="${fname}" data-doc-cat="${escapeHtml(cat)}">↻ Update</button>`;
+      } else {
+        actionsHtml = `<button type="button" class="btn-secondary doc-sync-btn" data-sync-doc="${fname}" data-doc-cat="${escapeHtml(cat)}">☁️ Sync</button>`;
+      }
+      return `
+        <div class="doc-row">
+          <div class="doc-row-main" data-open-doc="${fname}" data-doc-cat="${escapeHtml(cat)}">
+            <div class="doc-row-title">${title}</div>
+            <div class="doc-row-meta">${escapeHtml(meta)}</div>
+          </div>
+          <div class="doc-row-actions">
+            ${actionsHtml}
+          </div>
+        </div>`;
+    }).join('');
+
+    listEl.querySelectorAll('[data-open-doc]').forEach((el) => {
+      el.addEventListener('click', () => {
+        openDocumentPreview(el.getAttribute('data-doc-cat'), el.getAttribute('data-open-doc'));
+      });
+    });
+    listEl.querySelectorAll('[data-drive-open]').forEach((el) => {
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+      });
+    });
+    listEl.querySelectorAll('[data-sync-doc]').forEach((btn) => {
+      btn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        await syncDocumentToDrive(btn.getAttribute('data-doc-cat'), btn.getAttribute('data-sync-doc'), btn);
+      });
+    });
+  }
+
+  function renderDocumentsWidget(tabDocData) {
+    document.querySelectorAll('.doc-cat-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-doc-cat') === state.selectedDocCategory);
+    });
+    if (tabDocData && Array.isArray(tabDocData.documents) && state.selectedDocCategory === 'dossiers' && state.docsList.length === 0) {
+      state.docsList = tabDocData.documents;
+    }
+    renderDocumentsListItems(state.docsList);
+  }
+
+  async function loadDocumentsCategory(category, query = '') {
+    state.selectedDocCategory = category || 'dossiers';
+    document.querySelectorAll('.doc-cat-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-doc-cat') === state.selectedDocCategory);
+    });
+    const listSection = document.getElementById('docListSection');
+    const previewPanel = document.getElementById('docPreviewPanel');
+    if (listSection) listSection.classList.remove('hidden');
+    if (previewPanel) previewPanel.classList.add('hidden');
+
+    try {
+      const qs = new URLSearchParams({ category: state.selectedDocCategory, q: query || '' }).toString();
+      const resp = await apiFetch(`/api/companion/documents?${qs}`);
+      const data = await resp.json();
+      if (resp.ok && data.success !== false) {
+        state.docsList = Array.isArray(data.documents) ? data.documents : [];
+        renderDocumentsListItems(state.docsList);
+      }
+    } catch (err) {
+      if (err.message !== 'Unauthorized') showToast('Could not load documents');
+    }
+  }
+
+  async function openDocumentPreview(category, filename) {
+    if (!filename) return;
+    try {
+      const qs = new URLSearchParams({ category: category || 'dossiers', filename }).toString();
+      const resp = await apiFetch(`/api/companion/documents/content?${qs}`);
+      const data = await resp.json();
+      if (!resp.ok || !data.success || !data.document) {
+        showToast((data && data.error) || 'Failed loading document');
+        return;
+      }
+      const doc = data.document;
+      state.previewDoc = {
+        category: data.category || category,
+        filename: doc.filename || filename,
+        title: doc.title || filename,
+        drive_sync_state: doc.drive_sync_state || (doc.drive_synced ? 'synced' : 'unsynced'),
+        drive_synced: Boolean(doc.drive_synced),
+        drive_url: doc.drive_url || '',
+        drive_file_id: doc.drive_file_id || '',
+      };
+      const listSection = document.getElementById('docListSection');
+      const previewPanel = document.getElementById('docPreviewPanel');
+      const titleEl = document.getElementById('docPreviewTitle');
+      const bodyEl = document.getElementById('docPreviewBody');
+      if (titleEl) titleEl.textContent = state.previewDoc.title;
+      if (bodyEl) {
+        bodyEl.innerHTML = doc.rendered_html || `<pre>${escapeHtml(doc.plain_text || '')}</pre>`;
+        bodyEl.querySelectorAll('table:not(.doc-pptx-canvas-table)').forEach((tbl) => {
+          if (!tbl.parentElement || !tbl.parentElement.classList.contains('doc-table-wrap')) {
+            const wrap = document.createElement('div');
+            wrap.className = 'doc-table-wrap';
+            tbl.parentNode.insertBefore(wrap, tbl);
+            wrap.appendChild(tbl);
+          }
+        });
+        bodyEl.querySelectorAll('.doc-xlsx-tab-btn').forEach((tabBtn) => {
+          tabBtn.addEventListener('click', () => {
+            const idx = tabBtn.dataset.xlsxSheet;
+            bodyEl.querySelectorAll('.doc-xlsx-tab-btn').forEach((b) => {
+              b.classList.toggle('active', b.dataset.xlsxSheet === idx);
+            });
+            bodyEl.querySelectorAll('.doc-xlsx-sheet').forEach((s) => {
+              s.classList.toggle('active', s.dataset.sheetIdx === idx);
+            });
+          });
+        });
+        const notesChk = bodyEl.querySelector('#togglePptxNotesChk');
+        if (notesChk) {
+          notesChk.addEventListener('change', () => {
+            const hide = !notesChk.checked;
+            bodyEl.querySelectorAll('.doc-pptx-notes').forEach((n) => n.classList.toggle('hidden-notes', hide));
+          });
+        }
+        bodyEl.scrollTop = 0;
+        bodyEl.scrollLeft = 0;
+      }
+      applyDocPreviewDriveState(state.previewDoc);
+      if (listSection) listSection.classList.add('hidden');
+      if (previewPanel) previewPanel.classList.remove('hidden');
+    } catch (err) {
+      if (err.message !== 'Unauthorized') showToast('Could not open document');
+    }
+  }
+
+  async function syncDocumentToDrive(category, filename, btnEl = null) {
+    if (!filename) return;
+    const targetCat = category || 'dossiers';
+    const origLabel = btnEl ? btnEl.textContent : '';
+    let succeeded = false;
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = btnEl.classList.contains('doc-resync-icon-btn') ? '…' : 'Syncing…';
+    }
+    try {
+      const res = await postAction('sync_document_to_drive', { category: targetCat, filename });
+      if (res && res.ok) {
+        succeeded = true;
+        const driveUrl = res.drive_url || res.url || '';
+        const driveFileId = res.file_id || '';
+        const driveFolder = res.drive_folder || '';
+        showToast(res.updated ? 'Updated existing file in Google Drive!' : 'Synced to Google Drive!');
+
+        if (Array.isArray(state.docsList)) {
+          const item = state.docsList.find((d) => d && d.filename === filename);
+          if (item) {
+            item.drive_synced = true;
+            item.drive_sync_state = 'synced';
+            item.drive_url = driveUrl;
+            item.drive_file_id = driveFileId;
+            item.drive_folder = driveFolder;
+          }
+        }
+        if (state.previewDoc && state.previewDoc.filename === filename && state.previewDoc.category === targetCat) {
+          state.previewDoc.drive_synced = true;
+          state.previewDoc.drive_sync_state = 'synced';
+          state.previewDoc.drive_url = driveUrl;
+          state.previewDoc.drive_file_id = driveFileId;
+          applyDocPreviewDriveState(state.previewDoc);
+        }
+        renderDocumentsListItems(state.docsList);
+      } else {
+        showToast((res && res.error) || 'Google Drive sync failed');
+      }
+    } finally {
+      if (btnEl && btnEl.isConnected && !succeeded) {
+        btnEl.disabled = false;
+        btnEl.textContent = origLabel || '☁️ Sync';
+      }
+      if (!succeeded && state.previewDoc && state.previewDoc.filename === filename && state.previewDoc.category === targetCat) {
+        const previewBtn = document.getElementById('docPreviewSyncBtn');
+        if (previewBtn && previewBtn !== btnEl) previewBtn.disabled = false;
+      }
     }
   }
 
@@ -771,6 +1243,7 @@
   function applySnapshot(snap) {
     if (!snap || typeof snap !== 'object') return;
     state.snapshot = snap;
+    if (snap.ui_prefs) applyUiPrefs(snap.ui_prefs);
     renderStatus(snap.engine_status);
     renderTranscript(snap.recent_transcript);
     applyTabsPayload({
@@ -778,17 +1251,139 @@
       companion_tabs: snap.companion_tabs,
       tab_data: snap.tab_data,
     });
+    const docsTab = state.companionTabs.find((t) => t.widget === 'documents');
+    if (docsTab && state.tabData[docsTab.id] && Array.isArray(state.tabData[docsTab.id].documents)) {
+      if (state.selectedDocCategory === 'dossiers') {
+        state.docsList = state.tabData[docsTab.id].documents;
+        if (state.activeTabId === docsTab.id) renderDocumentsWidget(state.tabData[docsTab.id]);
+      }
+    }
+  }
+
+  function updateAudioRouteUi() {
+    const btn = document.getElementById('audioRouteBtn');
+    const icon = document.getElementById('audioRouteIcon');
+    const txt = document.getElementById('audioRouteText');
+    if (btn) {
+      btn.classList.toggle('active', state.phoneTtsEnabled);
+      btn.setAttribute('aria-pressed', state.phoneTtsEnabled ? 'true' : 'false');
+    }
+    if (icon) icon.textContent = state.phoneTtsEnabled ? '🔊' : '🔇';
+    if (txt) txt.textContent = state.phoneTtsEnabled ? 'Phone Audio' : 'PC Audio';
+  }
+
+  function updateStopButtonUi() {
+    const stopBtn = document.getElementById('stopSpeechBtn');
+    if (!stopBtn) return;
+    stopBtn.classList.toggle('hidden', !state.isAiSpeaking && state.activeSources.length === 0);
+  }
+
+  function ensureAudioContext(sampleRate) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    try {
+      if (navigator.audioSession && navigator.audioSession.type !== 'playback') {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch (_) {}
+    const rate = Number(sampleRate || state.ttsSampleRate || 24000) || 24000;
+    if (!state.audioCtx || state.audioCtx.state === 'closed') {
+      try {
+        state.audioCtx = new AudioCtx({ sampleRate: rate });
+      } catch (_) {
+        state.audioCtx = new AudioCtx();
+      }
+      state.nextPlayTime = 0;
+    }
+    if (state.audioCtx && state.audioCtx.state === 'suspended' && typeof state.audioCtx.resume === 'function') {
+      state.audioCtx.resume().catch(() => {});
+    }
+    return state.audioCtx;
+  }
+
+  function flushPhoneAudio() {
+    const sources = state.activeSources.splice(0, state.activeSources.length);
+    for (const src of sources) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch (_) {}
+    }
+    state.nextPlayTime = 0;
+    state.isAiSpeaking = false;
+    updateStopButtonUi();
+  }
+
+  function enqueuePcmChunk(arrayBuffer) {
+    if (!state.phoneTtsEnabled || !(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 2) {
+      return;
+    }
+    const ctx = ensureAudioContext(state.ttsSampleRate);
+    if (!ctx) return;
+
+    const usableBytes = arrayBuffer.byteLength - (arrayBuffer.byteLength % 2);
+    const int16 = new Int16Array(arrayBuffer, 0, usableBytes / 2);
+    if (int16.length === 0) return;
+
+    const floatBuf = ctx.createBuffer(1, int16.length, Number(state.ttsSampleRate || 24000));
+    const channel = floatBuf.getChannelData(0);
+    for (let i = 0; i < int16.length; i++) {
+      channel[i] = int16[i] / 32768.0;
+    }
+
+    const source = ctx.createBufferSource();
+    source.buffer = floatBuf;
+    source.connect(ctx.destination);
+
+    const startAt = Math.max(ctx.currentTime + 0.03, state.nextPlayTime || 0);
+    state.nextPlayTime = startAt + floatBuf.duration;
+    state.isAiSpeaking = true;
+    state.activeSources.push(source);
+    updateStopButtonUi();
+
+    source.onended = () => {
+      const idx = state.activeSources.indexOf(source);
+      if (idx !== -1) state.activeSources.splice(idx, 1);
+      if (state.activeSources.length === 0) {
+        updateStopButtonUi();
+      }
+    };
+    source.start(startAt);
+  }
+
+  function sendAudioRouteState(enabled) {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify({ type: 'set_audio_route', phone_tts: Boolean(enabled) }));
+    }
   }
 
   function handleWsEvent(msg) {
     if (!msg || typeof msg !== 'object') return;
     const type = msg.type;
     const data = msg.data || {};
-    if (type === 'full_snapshot') {
+    if (type === 'audio_route_ack') {
+      state.phoneTtsEnabled = Boolean(msg.phone_tts);
+      if (!state.phoneTtsEnabled) flushPhoneAudio();
+      updateAudioRouteUi();
+    } else if (type === 'tts_start') {
+      if (msg.sample_rate) state.ttsSampleRate = Number(msg.sample_rate) || 24000;
+      state.isAiSpeaking = true;
+      updateStopButtonUi();
+    } else if (type === 'tts_end') {
+      state.isAiSpeaking = false;
+      updateStopButtonUi();
+    } else if (type === 'tts_flush') {
+      flushPhoneAudio();
+    } else if (type === 'ui_prefs_updated') {
+      applyUiPrefs(data);
+    } else if (type === 'full_snapshot') {
       applySnapshot(data);
     } else if (type === 'tabs_updated') {
       applyTabsPayload(data);
     } else if (type === 'status') {
+      state.isAiSpeaking = String((data && data.state) || '').toLowerCase() === 'speaking';
+      updateStopButtonUi();
       renderStatus(data);
     } else if (type === 'chat_event') {
       if (!state.snapshot) state.snapshot = {};
@@ -827,8 +1422,10 @@
     clearTimeout(state.reconnectTimer);
     clearInterval(state.pingTimer);
     if (state.ws) {
+      const prevWs = state.ws;
+      state.ws = null;
       try {
-        state.ws.close();
+        prevWs.close();
       } catch (_) {}
     }
 
@@ -837,19 +1434,51 @@
     setConnectionStatus('reconnecting');
 
     const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
     state.ws = ws;
 
     ws.onopen = () => {
+      if (state.ws !== ws) return;
       state.reconnectDelayMs = 1000;
       setConnectionStatus('connected');
+      const wasDisconnected = state.hadWsDisconnect;
+      state.hadWsDisconnect = false;
+
+      if (state.desiredPhoneTts) {
+        sendAudioRouteState(true);
+        const ctx = ensureAudioContext(state.ttsSampleRate);
+        if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+          ctx.resume().then(() => {
+            state.needsAudioGesture = false;
+            if (wasDisconnected) showToast('Reconnected — Phone Audio restored');
+          }).catch(() => {
+            state.needsAudioGesture = true;
+            showToast('Phone audio reconnected — tap anywhere if muted');
+          });
+          setTimeout(() => {
+            if (state.desiredPhoneTts && state.audioCtx && state.audioCtx.state === 'suspended') {
+              state.needsAudioGesture = true;
+              showToast('Phone audio reconnected — tap anywhere if muted');
+            }
+          }, 350);
+        } else if (wasDisconnected) {
+          showToast('Reconnected — Phone Audio restored');
+        }
+      }
+
       state.pingTimer = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (state.ws === ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'ping' }));
         }
       }, 20000);
     };
 
     ws.onmessage = (evt) => {
+      if (state.ws !== ws) return;
+      if (evt.data instanceof ArrayBuffer) {
+        enqueuePcmChunk(evt.data);
+        return;
+      }
       try {
         const parsed = JSON.parse(evt.data);
         handleWsEvent(parsed);
@@ -857,7 +1486,12 @@
     };
 
     ws.onclose = () => {
+      if (state.ws !== ws) return;
       clearInterval(state.pingTimer);
+      state.hadWsDisconnect = true;
+      state.phoneTtsEnabled = false;
+      flushPhoneAudio();
+      updateAudioRouteUi();
       setConnectionStatus('reconnecting');
       const delay = state.reconnectDelayMs;
       state.reconnectDelayMs = Math.min(15000, Math.round(delay * 1.6));
@@ -865,6 +1499,7 @@
     };
 
     ws.onerror = () => {
+      if (state.ws !== ws) return;
       setConnectionStatus('reconnecting');
     };
   }
@@ -901,6 +1536,39 @@
       wakeBtn.addEventListener('click', () => {
         if (state.wakeEnabled) releaseWakeLock();
         else requestWakeLock();
+      });
+    }
+
+    const audioRouteBtn = document.getElementById('audioRouteBtn');
+    if (audioRouteBtn) {
+      updateAudioRouteUi();
+      audioRouteBtn.addEventListener('click', () => {
+        const nextVal = !(state.phoneTtsEnabled || state.desiredPhoneTts);
+        state.desiredPhoneTts = nextVal;
+        state.phoneTtsEnabled = nextVal;
+        state.needsAudioGesture = false;
+        if (nextVal) {
+          ensureAudioContext(state.ttsSampleRate);
+          if (!state.wakeEnabled && ('wakeLock' in navigator)) {
+            requestWakeLock({ silent: true });
+          }
+          showToast(('wakeLock' in navigator) ? 'Audio routed to Phone (Awake On)' : 'Audio routed to Phone');
+        } else {
+          flushPhoneAudio();
+          showToast('Audio reverted to PC');
+        }
+        updateAudioRouteUi();
+        sendAudioRouteState(nextVal);
+      });
+    }
+
+    const stopSpeechBtn = document.getElementById('stopSpeechBtn');
+    if (stopSpeechBtn) {
+      stopSpeechBtn.addEventListener('click', () => {
+        flushPhoneAudio();
+        if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+          state.ws.send(JSON.stringify({ type: 'stop_playback' }));
+        }
       });
     }
 
@@ -943,24 +1611,90 @@
       });
     }
 
+    // Documents Hub controls
+    document.querySelectorAll('.doc-cat-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cat = btn.getAttribute('data-doc-cat') || 'dossiers';
+        loadDocumentsCategory(cat, state.docSearch);
+      });
+    });
+
+    const docSearch = document.getElementById('docSearchInput');
+    if (docSearch) {
+      docSearch.addEventListener('input', () => {
+        state.docSearch = docSearch.value || '';
+        renderDocumentsListItems(state.docsList);
+      });
+    }
+
+    const docRefreshBtn = document.getElementById('docRefreshBtn');
+    if (docRefreshBtn) {
+      docRefreshBtn.addEventListener('click', () => {
+        loadDocumentsCategory(state.selectedDocCategory, state.docSearch);
+      });
+    }
+
+    const docBackBtn = document.getElementById('docPreviewBackBtn');
+    if (docBackBtn) {
+      docBackBtn.addEventListener('click', () => {
+        const listSection = document.getElementById('docListSection');
+        const previewPanel = document.getElementById('docPreviewPanel');
+        if (previewPanel) previewPanel.classList.add('hidden');
+        if (listSection) listSection.classList.remove('hidden');
+      });
+    }
+
+    const docPreviewSyncBtn = document.getElementById('docPreviewSyncBtn');
+    if (docPreviewSyncBtn) {
+      docPreviewSyncBtn.addEventListener('click', async () => {
+        if (!state.previewDoc) return;
+        await syncDocumentToDrive(state.previewDoc.category, state.previewDoc.filename, docPreviewSyncBtn);
+      });
+    }
+
+    const pinBackBtn = document.getElementById('pinBackBtn');
+    if (pinBackBtn) {
+      pinBackBtn.addEventListener('click', () => {
+        const inp = document.getElementById('pinInput');
+        if (inp) inp.value = '';
+        showPinModal(true, '', 'pin');
+      });
+    }
+
     const pinForm = document.getElementById('pinForm');
     if (pinForm) {
       pinForm.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const pinVal = (document.getElementById('pinInput').value || '').trim();
+        const inp = document.getElementById('pinInput');
+        const codeVal = (inp ? inp.value : '').trim();
+        const payload = state.authMode === '2fa'
+          ? { totp_code: codeVal }
+          : { pin: codeVal };
         try {
           const resp = await fetch('/api/companion/auth', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ pin: pinVal }),
+            body: JSON.stringify(payload),
           });
           const data = await resp.json();
+          if (resp.status === 429) {
+            showPinModal(true, data.error || 'Too many attempts');
+            startLockoutCountdown(data.retry_after || 900);
+            return;
+          }
+          if (data && data.requires_2fa && !data.ok) {
+            if (inp) inp.value = '';
+            const errMsg = resp.status === 401 ? (data.error || 'Invalid authenticator code') : '';
+            showPinModal(true, errMsg, '2fa');
+            return;
+          }
           if (resp.ok && data.ok) {
-            showPinModal(false);
+            if (inp) inp.value = '';
+            showPinModal(false, '', 'pin');
             await bootstrap();
           } else {
-            showPinModal(true, data.error || 'Invalid PIN');
+            showPinModal(true, (data && data.error) || 'Invalid PIN');
           }
         } catch (_) {
           showPinModal(true, 'Unable to reach Aether Desktop');
@@ -968,6 +1702,246 @@
       });
     }
 
+    // HUD Remote Text Command
+    const hudTextForm = document.getElementById('hudTextForm');
+    const hudTextInput = document.getElementById('hudTextInput');
+    if (hudTextForm && hudTextInput) {
+      hudTextForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const text = (hudTextInput.value || '').trim();
+        if (!text) return;
+        hudTextInput.value = '';
+        if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+          state.ws.send(JSON.stringify({ type: 'text_command', text }));
+          showToast('Sent to Aether');
+          return;
+        }
+        try {
+          const resp = await apiFetch('/api/companion/command', {
+            method: 'POST',
+            body: JSON.stringify({ text }),
+          });
+          const data = await resp.json();
+          if (resp.ok && data.success !== false) {
+            showToast('Sent to Aether');
+          } else {
+            showToast((data && data.error) || 'Failed sending command');
+          }
+        } catch (err) {
+          if (err.message !== 'Unauthorized') showToast('Connection error');
+        }
+      });
+    }
+
+    // HUD Hold-to-Talk Voice Control (requires HTTPS / secure context)
+    wireHoldToTalkMic();
+
     bootstrap();
   });
+
+  function encodeWav16kMono(floatSamples, srcRate) {
+    const targetRate = 16000;
+    const outLen = Math.max(1, Math.round(floatSamples.length * (targetRate / srcRate)));
+    const pcm = new Int16Array(outLen);
+    const ratio = floatSamples.length / outLen;
+    for (let i = 0; i < outLen; i++) {
+      const idx = i * ratio;
+      const i0 = Math.floor(idx);
+      const i1 = Math.min(floatSamples.length - 1, i0 + 1);
+      const frac = idx - i0;
+      const sample = floatSamples[i0] * (1 - frac) + floatSamples[i1] * frac;
+      const clamped = Math.max(-1, Math.min(1, sample));
+      pcm[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+    }
+
+    const buffer = new ArrayBuffer(44 + pcm.byteLength);
+    const view = new DataView(buffer);
+    const writeStr = (offset, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + pcm.byteLength, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, targetRate, true);
+    view.setUint32(28, targetRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, pcm.byteLength, true);
+    new Uint8Array(buffer, 44).set(new Uint8Array(pcm.buffer));
+    return new Blob([buffer], { type: 'audio/wav' });
+  }
+
+  async function convertBlobToWav(blob) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return blob;
+    let ctx = null;
+    try {
+      ctx = new AudioCtx();
+      const arrBuf = await blob.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(arrBuf);
+      const chCount = decoded.numberOfChannels || 1;
+      const len = decoded.length;
+      const mono = new Float32Array(len);
+      for (let c = 0; c < chCount; c++) {
+        const chData = decoded.getChannelData(c);
+        for (let i = 0; i < len; i++) mono[i] += chData[i] / chCount;
+      }
+      return encodeWav16kMono(mono, decoded.sampleRate || 48000);
+    } catch (_) {
+      return blob;
+    } finally {
+      if (ctx && typeof ctx.close === 'function') {
+        try { await ctx.close(); } catch (_) {}
+      }
+    }
+  }
+
+  function wireHoldToTalkMic() {
+    const micBtn = document.getElementById('hudMicBtn');
+    if (!micBtn) return;
+
+    const isVoiceSupported = Boolean(
+      window.isSecureContext
+      && navigator.mediaDevices
+      && navigator.mediaDevices.getUserMedia
+      && typeof MediaRecorder !== 'undefined'
+    );
+
+    if (!isVoiceSupported) {
+      micBtn.classList.add('disabled-http');
+      micBtn.title = 'Hold-to-Talk requires HTTPS (enable HTTPS Tunnel mode in Desktop Settings)';
+      micBtn.addEventListener('click', () => {
+        showToast('Mic requires HTTPS Tunnel mode');
+      });
+      return;
+    }
+
+    let activeStream = null;
+    let recorder = null;
+    let chunks = [];
+    let recordingActive = false;
+    let autoStopTimer = null;
+
+    const cleanupStream = () => {
+      clearTimeout(autoStopTimer);
+      autoStopTimer = null;
+      micBtn.classList.remove('recording');
+      if (activeStream) {
+        activeStream.getTracks().forEach((t) => t.stop());
+        activeStream = null;
+      }
+      try {
+        if (navigator.audioSession) {
+          navigator.audioSession.type = 'playback';
+        }
+      } catch (_) {}
+      // Reset idle AudioContext shortly after releasing mic so mobile OS drops VoIP/SCO communication mode
+      setTimeout(() => {
+        if (state.phoneTtsEnabled && state.audioCtx && state.activeSources.length === 0) {
+          try { state.audioCtx.close().catch(() => {}); } catch (_) {}
+          state.audioCtx = null;
+          state.nextPlayTime = 0;
+        }
+      }, 250);
+    };
+
+    const uploadRecordedChunks = async (mimeType) => {
+      if (!chunks.length) return;
+      const rawBlob = new Blob(chunks, { type: mimeType || 'audio/webm' });
+      chunks = [];
+      if (rawBlob.size < 256) return;
+      const uploadBlob = await convertBlobToWav(rawBlob);
+      const form = new FormData();
+      const ext = uploadBlob.type === 'audio/wav' ? 'wav' : 'webm';
+      form.append('audio', uploadBlob, `voice.${ext}`);
+      try {
+        const resp = await apiFetch('/api/companion/voice', {
+          method: 'POST',
+          body: form,
+        });
+        const data = await resp.json();
+        if (resp.ok && data.success) {
+          showToast('Voice sent to Aether');
+        } else {
+          showToast((data && data.error) || 'Voice upload failed');
+        }
+      } catch (err) {
+        if (err.message !== 'Unauthorized') showToast('Voice upload failed');
+      }
+    };
+
+    const stopRecording = () => {
+      if (!recordingActive) return;
+      recordingActive = false;
+      clearTimeout(autoStopTimer);
+      autoStopTimer = null;
+      micBtn.classList.remove('recording');
+      if (recorder && recorder.state !== 'inactive') {
+        try {
+          recorder.stop();
+        } catch (_) {
+          cleanupStream();
+        }
+      } else {
+        cleanupStream();
+      }
+    };
+
+    micBtn.addEventListener('pointerdown', async (e) => {
+      e.preventDefault();
+      if (recordingActive) return;
+      flushPhoneAudio();
+      if (state.ws && state.ws.readyState === WebSocket.OPEN && state.isAiSpeaking) {
+        state.ws.send(JSON.stringify({ type: 'stop_playback' }));
+      }
+      try {
+        micBtn.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      recordingActive = true;
+      chunks = [];
+      micBtn.classList.add('recording');
+
+      try {
+        try {
+          activeStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+          });
+        } catch (_) {
+          activeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
+        if (!recordingActive) {
+          cleanupStream();
+          return;
+        }
+        const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']
+          .find((m) => MediaRecorder.isTypeSupported(m));
+        recorder = preferredMime
+          ? new MediaRecorder(activeStream, { mimeType: preferredMime })
+          : new MediaRecorder(activeStream);
+        const recMime = recorder.mimeType || preferredMime || 'audio/webm';
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        recorder.onstop = () => {
+          cleanupStream();
+          uploadRecordedChunks(recMime);
+        };
+        recorder.start(200);
+        autoStopTimer = setTimeout(stopRecording, 29500);
+      } catch (_) {
+        recordingActive = false;
+        cleanupStream();
+        showToast('Microphone permission denied');
+      }
+    });
+
+    micBtn.addEventListener('pointerup', stopRecording);
+    micBtn.addEventListener('pointercancel', stopRecording);
+    micBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
 })();

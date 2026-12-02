@@ -5,14 +5,24 @@ WebSocket fan-out over local Wi-Fi when enabled in Settings.
 """
 
 import asyncio
+import base64
+import hashlib
 import hmac
+import io
 import json
 import os
+import secrets
+import shutil
 import socket
+import struct
+import subprocess
 import threading
 import time
+import wave
 from typing import Any, Callable, Dict, Optional, Set, Tuple
+from urllib.parse import quote
 
+import numpy as np
 from aiohttp import WSCloseCode, WSMsgType, web
 
 from core.logger import get_logger
@@ -21,12 +31,21 @@ from core.paths import resource_path
 logger = get_logger("CompanionServer")
 
 COMPANION_COOKIE_NAME = "aether_companion_session"
+COMPANION_PENDING_2FA_COOKIE = "aether_companion_pending_2fa"
+LOCKOUT_MAX_FAILURES = 5
+LOCKOUT_DURATION_SEC = 900
+PENDING_2FA_TTL_SEC = 120
+VALID_SESSION_TTL_HOURS = (6, 12, 24, 168, 720)
+MAX_VOICE_BYTES = 5 * 1024 * 1024
+MAX_VOICE_SECONDS = 30.5
+
 ALLOWED_ACTIONS = frozenset(
     {
         "set_active_plotter_route",
         "copy_next_system",
         "refresh_snapshot",
         "trigger_macro",
+        "sync_document_to_drive",
     }
 )
 DEBOUNCED_EVENTS = frozenset(
@@ -37,6 +56,203 @@ DEBOUNCED_EVENTS = frozenset(
     }
 )
 DEBOUNCE_WINDOW_SEC = 0.5
+
+
+# ------------------------------------------------------------------
+# RFC 6238 TOTP & Audio Normalization Helpers
+# ------------------------------------------------------------------
+
+def generate_totp_secret() -> str:
+    """Generates a 160-bit Base32 TOTP secret without padding."""
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def build_totp_uri(secret: str, device_name: str, issuer: str = "Aether Desktop") -> str:
+    """Builds a standard otpauth:// URI compatible with Google Authenticator."""
+    clean_issuer = str(issuer or "Aether Desktop").strip() or "Aether Desktop"
+    clean_dev = str(device_name or "PC").strip() or "PC"
+    label = f"{quote(clean_issuer, safe='')}:{quote(clean_dev, safe='')}"
+    return (
+        f"otpauth://totp/{label}"
+        f"?secret={quote(str(secret or '').strip().upper(), safe='')}"
+        f"&issuer={quote(clean_issuer, safe='')}"
+    )
+
+
+def compute_totp(
+    secret: str,
+    for_time: Optional[float] = None,
+    period: int = 30,
+    digits: int = 6,
+) -> Tuple[str, int]:
+    """Computes an RFC 6238 TOTP code and time-step index using SHA-1."""
+    clean_secret = "".join(ch for ch in str(secret or "").upper() if ch not in (" ", "-"))
+    if not clean_secret:
+        raise ValueError("Empty TOTP secret")
+    pad_len = (-len(clean_secret)) % 8
+    padded = clean_secret + ("=" * pad_len)
+    key = base64.b32decode(padded, casefold=True)
+    ts = time.time() if for_time is None else float(for_time)
+    step = int(ts // int(period))
+    msg = struct.pack(">Q", step)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    binary = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
+    code_int = binary % (10 ** int(digits))
+    return f"{code_int:0{int(digits)}d}", step
+
+
+def verify_totp_code(
+    secret: str,
+    code: str,
+    for_time: Optional[float] = None,
+    valid_window: int = 1,
+    last_accepted_step: Optional[int] = None,
+    period: int = 30,
+) -> Tuple[bool, Optional[int]]:
+    """
+    Verifies a 6-digit RFC 6238 TOTP code within +/- valid_window time-steps,
+    enforcing replay protection against last_accepted_step.
+    """
+    clean_code = "".join(ch for ch in str(code or "") if not ch.isspace())
+    if len(clean_code) != 6 or not clean_code.isdigit() or not str(secret or "").strip():
+        return False, None
+    ts = time.time() if for_time is None else float(for_time)
+    base_step = int(ts // int(period))
+    for offset in range(-int(valid_window), int(valid_window) + 1):
+        step_time = (base_step + offset) * int(period)
+        try:
+            expected_code, step = compute_totp(secret, for_time=step_time, period=period, digits=6)
+        except Exception:
+            return False, None
+        if hmac.compare_digest(clean_code, expected_code):
+            if last_accepted_step is not None and step <= int(last_accepted_step):
+                return False, None
+            return True, step
+    return False, None
+
+
+def _pcm_to_wav_16k_mono(samples: np.ndarray, src_rate: int, nchannels: int) -> bytes:
+    """Converts PCM float/int samples from src_rate/nchannels into 16 kHz, 16-bit mono WAV bytes."""
+    if src_rate <= 0 or nchannels <= 0:
+        raise ValueError("Invalid audio sample rate or channel count")
+    arr = np.asarray(samples, dtype=np.float32)
+    if nchannels > 1:
+        usable = (len(arr) // nchannels) * nchannels
+        arr = arr[:usable].reshape(-1, nchannels).mean(axis=1)
+    if len(arr) == 0:
+        raise ValueError("Empty audio frames")
+    duration_sec = len(arr) / float(src_rate)
+    if duration_sec > MAX_VOICE_SECONDS:
+        raise ValueError("Audio exceeds 30 second limit")
+
+    if int(src_rate) != 16000:
+        target_len = max(1, int(round(len(arr) * (16000.0 / float(src_rate)))))
+        x_old = np.linspace(0.0, 1.0, num=len(arr), endpoint=False)
+        x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
+        arr = np.interp(x_new, x_old, arr).astype(np.float32)
+
+    pcm_i16 = np.clip(np.round(arr), -32768.0, 32767.0).astype("<i2")
+    out_buf = io.BytesIO()
+    with wave.open(out_buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(pcm_i16.tobytes())
+    return out_buf.getvalue()
+
+
+def normalize_audio_to_16k_mono_wav(raw_bytes: bytes, content_type: str = "") -> bytes:
+    """
+    Decodes an incoming WAV, WebM, or MP4/AAC audio payload and normalizes it
+    to 16 kHz, 16-bit signed mono RIFF WAV bytes.
+    """
+    if not raw_bytes:
+        raise ValueError("Empty audio payload")
+    if len(raw_bytes) > MAX_VOICE_BYTES:
+        raise ValueError("Audio exceeds 5 MB limit")
+
+    # 1. Native RIFF/WAVE decoding (supports 8, 16, 24, 32-bit PCM)
+    if len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WAVE":
+        try:
+            with wave.open(io.BytesIO(raw_bytes), "rb") as wf:
+                nchannels = wf.getnchannels()
+                sampwidth = wf.getsampwidth()
+                framerate = wf.getframerate()
+                nframes = wf.getnframes()
+                frames = wf.readframes(nframes)
+            if sampwidth == 1:
+                arr_u8 = np.frombuffer(frames, dtype=np.uint8).astype(np.float32)
+                samples = (arr_u8 - 128.0) * 256.0
+            elif sampwidth == 2:
+                samples = np.frombuffer(frames, dtype="<i2").astype(np.float32)
+            elif sampwidth == 3:
+                raw_u8 = np.frombuffer(frames, dtype=np.uint8)
+                usable = (len(raw_u8) // 3) * 3
+                triplets = raw_u8[:usable].reshape(-1, 3).astype(np.int32)
+                vals = triplets[:, 0] | (triplets[:, 1] << 8) | (triplets[:, 2] << 16)
+                vals = np.where(vals & 0x800000, vals - 0x1000000, vals)
+                samples = (vals / 256.0).astype(np.float32)
+            elif sampwidth == 4:
+                samples = (np.frombuffer(frames, dtype="<i4").astype(np.float64) / 65536.0).astype(np.float32)
+            else:
+                raise ValueError(f"Unsupported WAV sample width: {sampwidth}")
+            return _pcm_to_wav_16k_mono(samples, framerate, nchannels)
+        except wave.Error as exc:
+            raise ValueError(f"Invalid WAV audio: {exc}") from exc
+
+    # 2. miniaudio decoding (mp3/flac/vorbis/wav)
+    try:
+        import miniaudio  # type: ignore
+
+        decoded = miniaudio.decode(
+            raw_bytes,
+            output_format=miniaudio.SampleFormat.SIGNED16,
+            nchannels=1,
+            sample_rate=16000,
+        )
+        samples = np.frombuffer(decoded.samples, dtype=np.int16).astype(np.float32)
+        return _pcm_to_wav_16k_mono(samples, int(decoded.sample_rate or 16000), int(decoded.nchannels or 1))
+    except ValueError:
+        raise
+    except Exception:
+        pass
+
+    # 3. ffmpeg subprocess fallback for Opus/WebM/AAC/MP4 when available
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin:
+        try:
+            proc = subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    "pipe:0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "16000",
+                    "-sample_fmt",
+                    "s16",
+                    "-t",
+                    "30",
+                    "-f",
+                    "wav",
+                    "pipe:1",
+                ],
+                input=raw_bytes,
+                capture_output=True,
+                timeout=10.0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 44:
+                return normalize_audio_to_16k_mono_wav(proc.stdout, "audio/wav")
+        except Exception:
+            pass
+
+    raise ValueError("Unsupported audio format. Send WAV, WebM, or MP4 audio.")
 
 
 def detect_lan_ipv4() -> str:
@@ -75,6 +291,16 @@ class CompanionServer:
         static_dir: Optional[str] = None,
         assets_dir: Optional[str] = None,
         on_client_count_changed: Optional[Callable[[int], None]] = None,
+        session_ttl_hours: int = 168,
+        totp_enabled: bool = False,
+        totp_secret: Optional[str] = None,
+        text_command_handler: Optional[Callable[[str], Dict[str, Any]]] = None,
+        voice_command_handler: Optional[Callable[[bytes], Dict[str, Any]]] = None,
+        on_sessions_changed: Optional[Callable[[int], None]] = None,
+        stop_playback_handler: Optional[Callable[[], None]] = None,
+        documents_list_handler: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+        document_content_handler: Optional[Callable[[str, str], Dict[str, Any]]] = None,
+        time_fn: Callable[[], float] = time.time,
     ):
         self._snapshot_provider = snapshot_provider
         self._action_handler = action_handler
@@ -83,15 +309,24 @@ class CompanionServer:
         self._static_dir = static_dir or resource_path("ui", "static")
         self._assets_dir = assets_dir or resource_path("assets")
         self._on_client_count_changed = on_client_count_changed
+        self._text_command_handler = text_command_handler
+        self._voice_command_handler = voice_command_handler
+        self._on_sessions_changed = on_sessions_changed
+        self._stop_playback_handler = stop_playback_handler
+        self._documents_list_handler = documents_list_handler
+        self._document_content_handler = document_content_handler
+        self._time_fn = time_fn
 
         self._lifecycle_lock = threading.RLock()
         self._auth_lock = threading.RLock()
+        self._tts_lock = threading.RLock()
 
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._runner: Optional[web.AppRunner] = None
         self._site: Optional[web.TCPSite] = None
         self._clients: Set[web.WebSocketResponse] = set()
+        self._phone_tts_clients: Set[web.WebSocketResponse] = set()
         self._debounce_handles: Dict[str, asyncio.TimerHandle] = {}
         self._debounce_payloads: Dict[str, Dict[str, Any]] = {}
         self._last_debounced_sent: Dict[str, float] = {}
@@ -99,7 +334,19 @@ class CompanionServer:
         self._running = False
         self._host = "0.0.0.0"
         self._bound_port: Optional[int] = None
-        self._pin_failures: Dict[str, list] = {}
+
+        try:
+            ttl_val = int(session_ttl_hours)
+        except (TypeError, ValueError):
+            ttl_val = 168
+        self._session_ttl_hours = ttl_val if ttl_val in VALID_SESSION_TTL_HOURS else 168
+        self._totp_enabled = bool(totp_enabled and totp_secret)
+        self._totp_secret: Optional[str] = str(totp_secret or "").strip() or None
+        self._last_totp_step: Optional[int] = None
+
+        self._sessions: Dict[str, Dict[str, Any]] = {}
+        self._pending_2fa: Dict[str, Dict[str, Any]] = {}
+        self._auth_failures: Dict[str, Dict[str, Any]] = {}
 
     @property
     def is_running(self) -> bool:
@@ -109,6 +356,12 @@ class CompanionServer:
     @property
     def connected_count(self) -> int:
         return len(self._clients)
+
+    @property
+    def active_session_count(self) -> int:
+        with self._auth_lock:
+            self._prune_expired_sessions()
+            return len(self._sessions)
 
     @property
     def bound_port(self) -> Optional[int]:
@@ -240,6 +493,7 @@ class CompanionServer:
                     self._last_debounced_sent.clear()
 
                     # Close every open WebSocket BEFORE runner.cleanup() so cleanup never hangs
+                    self._clear_all_phone_tts()
                     clients = list(self._clients)
                     self._clients.clear()
                     for ws in clients:
@@ -277,30 +531,182 @@ class CompanionServer:
             self._notify_client_count(0)
             logger.info("[COMPANION] LAN Companion server stopped.")
 
+    def _drop_all_ws_clients(self, close_reason: bytes = b"Session terminated") -> None:
+        """Closes every active Companion WebSocket connection on the server event loop."""
+        self._clear_all_phone_tts()
+        loop = self._loop
+        if self.is_running and loop is not None and not loop.is_closed():
+            async def _drop():
+                clients = list(self._clients)
+                self._clients.clear()
+                for ws in clients:
+                    try:
+                        if not ws.closed:
+                            await ws.close(code=WSCloseCode.POLICY_VIOLATION, message=close_reason)
+                    except Exception:
+                        pass
+                self._notify_client_count(0)
+
+            try:
+                loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_drop()))
+            except RuntimeError:
+                pass
+
+    # ------------------------------------------------------------------
+    # Phone-Side TTS Audio Routing & Binary Streaming
+    # ------------------------------------------------------------------
+
+    def has_active_phone_tts(self) -> bool:
+        """Returns True when the server is running and >=1 WS client has phone TTS active."""
+        if not self._running:
+            return False
+        with self._tts_lock:
+            return len(self._phone_tts_clients) > 0
+
+    def _clear_phone_tts_client(self, ws: web.WebSocketResponse) -> None:
+        with self._tts_lock:
+            self._phone_tts_clients.discard(ws)
+
+    def _clear_all_phone_tts(self) -> None:
+        with self._tts_lock:
+            self._phone_tts_clients.clear()
+
+    def stream_tts_pcm(self, pcm_bytes: bytes) -> bool:
+        """Non-blockingly streams a 16-bit PCM chunk as binary WebSocket frames to opted-in phones."""
+        if not pcm_bytes or not self._running:
+            return False
+        with self._tts_lock:
+            if not self._phone_tts_clients:
+                return False
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return False
+        try:
+            loop.call_soon_threadsafe(
+                lambda data=pcm_bytes: asyncio.ensure_future(self._send_bytes_to_phone_tts(data))
+            )
+            return True
+        except RuntimeError:
+            return False
+
+    async def _send_bytes_to_phone_tts(self, pcm_bytes: bytes) -> None:
+        with self._tts_lock:
+            targets = list(self._phone_tts_clients)
+        if not targets:
+            return
+        stale: list[web.WebSocketResponse] = []
+        for ws in targets:
+            if ws.closed:
+                stale.append(ws)
+                continue
+            try:
+                await ws.send_bytes(pcm_bytes)
+            except Exception:
+                stale.append(ws)
+        if stale:
+            with self._tts_lock:
+                for ws in stale:
+                    self._phone_tts_clients.discard(ws)
+            for ws in stale:
+                self._clients.discard(ws)
+            self._notify_client_count(len(self._clients))
+
+    def broadcast_tts_control(
+        self,
+        event_type: str,
+        all_clients: bool = False,
+        **fields: Any,
+    ) -> None:
+        """Broadcasts top-level TTS control JSON frames (tts_start / tts_end / tts_flush)."""
+        if not self._running or not self._clients:
+            return
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        payload = {"type": event_type, **fields}
+        message = json.dumps(payload, default=str)
+        try:
+            loop.call_soon_threadsafe(
+                lambda msg=message, all_c=all_clients: asyncio.ensure_future(
+                    self._send_tts_control(msg, all_c)
+                )
+            )
+        except RuntimeError:
+            pass
+
+    async def _send_tts_control(self, message: str, all_clients: bool) -> None:
+        if all_clients:
+            await self._send_to_all(message)
+            return
+        with self._tts_lock:
+            targets = list(self._phone_tts_clients)
+        stale: list[web.WebSocketResponse] = []
+        for ws in targets:
+            if ws.closed:
+                stale.append(ws)
+                continue
+            try:
+                await ws.send_str(message)
+            except Exception:
+                stale.append(ws)
+        if stale:
+            with self._tts_lock:
+                for ws in stale:
+                    self._phone_tts_clients.discard(ws)
+            for ws in stale:
+                self._clients.discard(ws)
+            self._notify_client_count(len(self._clients))
+
+    def _notify_sessions_changed(self, count: int) -> None:
+        cb = self._on_sessions_changed
+        if callable(cb):
+            try:
+                cb(int(count))
+            except Exception:
+                pass
+
+    def update_session_ttl(self, hours: int) -> None:
+        try:
+            ttl = int(hours)
+        except (TypeError, ValueError):
+            ttl = 168
+        with self._auth_lock:
+            self._session_ttl_hours = ttl if ttl in VALID_SESSION_TTL_HOURS else 168
+
+    def update_totp(
+        self,
+        enabled: bool,
+        secret: Optional[str],
+        initial_last_step: Optional[int] = None,
+    ) -> None:
+        with self._auth_lock:
+            clean_secret = str(secret or "").strip() or None
+            self._totp_enabled = bool(enabled and clean_secret)
+            self._totp_secret = clean_secret if self._totp_enabled else None
+            self._last_totp_step = initial_last_step
+
+    def revoke_all_sessions(self) -> int:
+        """Clears all active and pending sessions and closes active WebSockets immediately."""
+        with self._auth_lock:
+            revoked = len(self._sessions)
+            self._sessions.clear()
+            self._pending_2fa.clear()
+        self._drop_all_ws_clients(b"Sessions revoked")
+        self._notify_sessions_changed(0)
+        return revoked
+
     def update_auth(self, pin: str, session_token: str, disconnect_existing: bool = True) -> None:
         """Atomically updates PIN and session token, optionally disconnecting existing clients."""
         with self._auth_lock:
             self._pin = str(pin or "")
             self._session_token = str(session_token or "")
+            if disconnect_existing:
+                self._sessions.clear()
+                self._pending_2fa.clear()
 
         if disconnect_existing:
-            loop = self._loop
-            if self.is_running and loop is not None and not loop.is_closed():
-                async def _drop_clients():
-                    clients = list(self._clients)
-                    self._clients.clear()
-                    for ws in clients:
-                        try:
-                            if not ws.closed:
-                                await ws.close(code=WSCloseCode.POLICY_VIOLATION, message=b"Auth regenerated")
-                        except Exception:
-                            pass
-                    self._notify_client_count(0)
-
-                try:
-                    loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_drop_clients()))
-                except RuntimeError:
-                    pass
+            self._drop_all_ws_clients(b"Auth regenerated")
+            self._notify_sessions_changed(0)
 
     # ------------------------------------------------------------------
     # Broadcast & Debounce
@@ -388,7 +794,7 @@ class CompanionServer:
                 pass
 
     # ------------------------------------------------------------------
-    # Authentication Helpers
+    # Authentication, Lockout & Session Helpers
     # ------------------------------------------------------------------
 
     def _verify_token(self, candidate: Optional[str]) -> bool:
@@ -409,20 +815,114 @@ class CompanionServer:
             return False
         return hmac.compare_digest(str(candidate).strip(), expected)
 
+    def _prune_expired_sessions(self) -> None:
+        now = self._time_fn()
+        changed = False
+        for sid in list(self._sessions.keys()):
+            if float(self._sessions[sid].get("expires_at", 0.0)) <= now:
+                self._sessions.pop(sid, None)
+                changed = True
+        for pid in list(self._pending_2fa.keys()):
+            if float(self._pending_2fa[pid].get("expires_at", 0.0)) <= now:
+                self._pending_2fa.pop(pid, None)
+        if changed:
+            self._notify_sessions_changed(len(self._sessions))
+
+    def _get_lockout_remaining(self, client_ip: str) -> int:
+        now = self._time_fn()
+        with self._auth_lock:
+            rec = self._auth_failures.get(client_ip)
+            if not rec:
+                return 0
+            locked_until = float(rec.get("locked_until", 0.0))
+            if locked_until > now:
+                return max(1, int(locked_until - now))
+            if locked_until > 0.0:
+                # Lockout window expired cleanly
+                self._auth_failures.pop(client_ip, None)
+            return 0
+
+    def _record_auth_failure(self, client_ip: str) -> int:
+        now = self._time_fn()
+        with self._auth_lock:
+            rec = self._auth_failures.get(client_ip)
+            if not rec or (rec.get("locked_until", 0.0) and float(rec["locked_until"]) <= now):
+                rec = {"count": 0, "locked_until": 0.0}
+            rec["count"] = int(rec.get("count", 0)) + 1
+            if rec["count"] >= LOCKOUT_MAX_FAILURES:
+                rec["locked_until"] = now + float(LOCKOUT_DURATION_SEC)
+                self._auth_failures[client_ip] = rec
+                return LOCKOUT_DURATION_SEC
+            self._auth_failures[client_ip] = rec
+            return 0
+
+    def _clear_auth_failures(self, client_ip: str) -> None:
+        with self._auth_lock:
+            self._auth_failures.pop(client_ip, None)
+
+    def _create_session(self, request: Optional[web.Request] = None) -> Tuple[str, int]:
+        now = self._time_fn()
+        sid = secrets.token_urlsafe(32)
+        with self._auth_lock:
+            ttl_sec = int(self._session_ttl_hours) * 3600
+            self._prune_expired_sessions()
+            self._sessions[sid] = {
+                "created_at": now,
+                "expires_at": now + float(ttl_sec),
+                "ip": self._get_client_ip(request) if request is not None else "unknown",
+                "user_agent": str(request.headers.get("User-Agent", ""))[:180] if request is not None else "",
+            }
+            count = len(self._sessions)
+        self._notify_sessions_changed(count)
+        return sid, ttl_sec
+
+    def _create_pending_2fa(self, request: Optional[web.Request] = None) -> str:
+        now = self._time_fn()
+        pid = secrets.token_urlsafe(24)
+        with self._auth_lock:
+            self._prune_expired_sessions()
+            self._pending_2fa[pid] = {
+                "created_at": now,
+                "expires_at": now + float(PENDING_2FA_TTL_SEC),
+                "ip": self._get_client_ip(request) if request is not None else "unknown",
+                "user_agent": str(request.headers.get("User-Agent", ""))[:180] if request is not None else "",
+            }
+        return pid
+
+    def _is_valid_session_id(self, sid: Optional[str]) -> bool:
+        if not sid:
+            return False
+        now = self._time_fn()
+        with self._auth_lock:
+            self._prune_expired_sessions()
+            rec = self._sessions.get(str(sid))
+            return bool(rec and float(rec.get("expires_at", 0.0)) > now)
+
+    def _is_valid_pending_2fa(self, pid: Optional[str]) -> bool:
+        if not pid:
+            return False
+        now = self._time_fn()
+        with self._auth_lock:
+            self._prune_expired_sessions()
+            rec = self._pending_2fa.get(str(pid))
+            return bool(rec and float(rec.get("expires_at", 0.0)) > now)
+
     def _is_authenticated(self, request: web.Request) -> bool:
-        # 1. Query token (QR 1-tap login)
-        if self._verify_token(request.query.get("token")):
+        # 1. Server-side opaque session cookie
+        if self._is_valid_session_id(request.cookies.get(COMPANION_COOKIE_NAME)):
             return True
-        # 2. HttpOnly session cookie
-        if self._verify_token(request.cookies.get(COMPANION_COOKIE_NAME)):
-            return True
-        # 3. Header token / Bearer
-        if self._verify_token(request.headers.get("X-Companion-Token")):
-            return True
-        auth_hdr = request.headers.get("Authorization", "")
-        if auth_hdr.startswith("Bearer "):
-            if self._verify_token(auth_hdr[7:].strip()):
+        # 2. Direct token access ONLY permitted when TOTP 2FA is disabled
+        with self._auth_lock:
+            totp_on = self._totp_enabled
+        if not totp_on:
+            if self._verify_token(request.query.get("token")):
                 return True
+            if self._verify_token(request.headers.get("X-Companion-Token")):
+                return True
+            auth_hdr = request.headers.get("Authorization", "")
+            if auth_hdr.startswith("Bearer "):
+                if self._verify_token(auth_hdr[7:].strip()):
+                    return True
         return False
 
     @staticmethod
@@ -447,18 +947,34 @@ class CompanionServer:
     def _set_session_cookie(
         self,
         response: web.StreamResponse,
+        session_id: str,
+        ttl_sec: int,
         request: Optional[web.Request] = None,
     ) -> None:
-        with self._auth_lock:
-            token = self._session_token
         response.set_cookie(
             COMPANION_COOKIE_NAME,
-            token,
+            session_id,
             httponly=True,
             secure=self._is_https_request(request),
             samesite="Lax",
             path="/",
-            max_age=60 * 60 * 24 * 7,
+            max_age=ttl_sec,
+        )
+
+    def _set_pending_2fa_cookie(
+        self,
+        response: web.StreamResponse,
+        pending_id: str,
+        request: Optional[web.Request] = None,
+    ) -> None:
+        response.set_cookie(
+            COMPANION_PENDING_2FA_COOKIE,
+            pending_id,
+            httponly=True,
+            secure=self._is_https_request(request),
+            samesite="Lax",
+            path="/",
+            max_age=PENDING_2FA_TTL_SEC,
         )
 
     # ------------------------------------------------------------------
@@ -466,7 +982,7 @@ class CompanionServer:
     # ------------------------------------------------------------------
 
     def _build_app(self) -> web.Application:
-        app = web.Application()
+        app = web.Application(client_max_size=MAX_VOICE_BYTES + 512 * 1024)
         app.router.add_get("/", self._handle_root_redirect)
         app.router.add_get("/companion", self._handle_companion_html)
         app.router.add_get("/companion/", self._handle_companion_html)
@@ -477,6 +993,10 @@ class CompanionServer:
         app.router.add_post("/api/companion/auth", self._handle_auth)
         app.router.add_get("/api/companion/snapshot", self._handle_snapshot)
         app.router.add_post("/api/companion/action", self._handle_action)
+        app.router.add_get("/api/companion/documents", self._handle_documents_list)
+        app.router.add_get("/api/companion/documents/content", self._handle_document_content)
+        app.router.add_post("/api/companion/command", self._handle_text_command)
+        app.router.add_post("/api/companion/voice", self._handle_voice_command)
         app.router.add_get("/ws/companion", self._handle_ws)
         return app
 
@@ -494,18 +1014,30 @@ class CompanionServer:
             return f.read()
 
     async def _handle_companion_html(self, request: web.Request) -> web.Response:
+        if "token" in request.query:
+            resp = web.HTTPFound("/companion", headers={"Cache-Control": "no-store"})
+            if self._verify_token(request.query.get("token")):
+                with self._auth_lock:
+                    totp_on = self._totp_enabled
+                if totp_on:
+                    pid = self._create_pending_2fa(request)
+                    self._set_pending_2fa_cookie(resp, pid, request)
+                    resp.del_cookie(COMPANION_COOKIE_NAME, path="/")
+                else:
+                    sid, ttl_sec = self._create_session(request)
+                    self._set_session_cookie(resp, sid, ttl_sec, request)
+                    resp.del_cookie(COMPANION_PENDING_2FA_COOKIE, path="/")
+            raise resp
+
         raw = self._read_static_file("companion.html")
         if raw is None:
             return web.Response(status=404, text="Companion UI not found.")
-        resp = web.Response(
+        return web.Response(
             body=raw,
             content_type="text/html",
             charset="utf-8",
             headers={"Cache-Control": "no-store"},
         )
-        if self._verify_token(request.query.get("token")):
-            self._set_session_cookie(resp, request)
-        return resp
 
     async def _handle_companion_css(self, request: web.Request) -> web.Response:
         raw = self._read_static_file("companion.css")
@@ -548,41 +1080,143 @@ class CompanionServer:
         with open(icon_path, "rb") as f:
             return web.Response(body=f.read(), content_type="image/png")
 
+    def _lockout_response(self, remaining_sec: int) -> web.Response:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": f"Too many failed attempts. Locked out for {remaining_sec} seconds.",
+                "retry_after": int(remaining_sec),
+            },
+            status=429,
+        )
+
+    def _verify_and_consume_totp(self, totp_code: str) -> bool:
+        now = self._time_fn()
+        with self._auth_lock:
+            secret = self._totp_secret
+            last_step = self._last_totp_step
+        ok, step = verify_totp_code(
+            secret or "",
+            totp_code,
+            for_time=now,
+            valid_window=1,
+            last_accepted_step=last_step,
+        )
+        if ok and step is not None:
+            with self._auth_lock:
+                self._last_totp_step = step
+            return True
+        return False
+
     async def _handle_auth(self, request: web.Request) -> web.Response:
         client_ip = self._get_client_ip(request)
-        now = time.monotonic()
-        with self._auth_lock:
-            recent = [ts for ts in self._pin_failures.get(client_ip, []) if now - ts < 60.0]
-            self._pin_failures[client_ip] = recent
-            if len(recent) >= 5:
-                return web.json_response(
-                    {"ok": False, "error": "Too many PIN attempts. Wait 60 seconds."},
-                    status=429,
-                )
+        locked_rem = self._get_lockout_remaining(client_ip)
+        if locked_rem > 0:
+            return self._lockout_response(locked_rem)
 
         try:
             body = await request.json()
         except Exception:
             return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
 
-        pin = str(body.get("pin") or "") if isinstance(body, dict) else ""
-        if not self._verify_pin(pin):
-            with self._auth_lock:
-                fails = [ts for ts in self._pin_failures.get(client_ip, []) if now - ts < 60.0]
-                fails.append(now)
-                self._pin_failures[client_ip] = fails
-            return web.json_response({"ok": False, "error": "Invalid PIN"}, status=401)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+
+        pin = str(body.get("pin") or "").strip()
+        totp_code = str(body.get("totp_code") or body.get("code") or "").strip()
+        pending_pid = request.cookies.get(COMPANION_PENDING_2FA_COOKIE)
 
         with self._auth_lock:
-            self._pin_failures.pop(client_ip, None)
+            totp_on = self._totp_enabled
 
+        # Path A: Completing pending 2FA step after QR scan or PIN verification
+        if totp_code and not pin:
+            if not totp_on or not self._is_valid_pending_2fa(pending_pid):
+                rem = self._record_auth_failure(client_ip)
+                if rem > 0:
+                    return self._lockout_response(rem)
+                return web.json_response(
+                    {"ok": False, "error": "2FA session expired. Re-enter PIN."},
+                    status=401,
+                )
+            if not self._verify_and_consume_totp(totp_code):
+                rem = self._record_auth_failure(client_ip)
+                if rem > 0:
+                    return self._lockout_response(rem)
+                return web.json_response(
+                    {
+                        "ok": False,
+                        "error": "Invalid or already-used authenticator code",
+                        "requires_2fa": True,
+                    },
+                    status=401,
+                )
+            self._clear_auth_failures(client_ip)
+            with self._auth_lock:
+                self._pending_2fa.pop(str(pending_pid), None)
+            sid, ttl_sec = self._create_session(request)
+            resp = web.json_response({"ok": True})
+            self._set_session_cookie(resp, sid, ttl_sec, request)
+            resp.del_cookie(COMPANION_PENDING_2FA_COOKIE, path="/")
+            return resp
+
+        # Path B: PIN verification (with optional simultaneous TOTP code)
+        if not self._verify_pin(pin):
+            rem = self._record_auth_failure(client_ip)
+            if rem > 0:
+                return self._lockout_response(rem)
+            return web.json_response({"ok": False, "error": "Invalid PIN"}, status=401)
+
+        if totp_on:
+            if totp_code:
+                if not self._verify_and_consume_totp(totp_code):
+                    rem = self._record_auth_failure(client_ip)
+                    if rem > 0:
+                        return self._lockout_response(rem)
+                    return web.json_response(
+                        {
+                            "ok": False,
+                            "error": "Invalid or already-used authenticator code",
+                            "requires_2fa": True,
+                        },
+                        status=401,
+                    )
+            else:
+                self._clear_auth_failures(client_ip)
+                pid = self._create_pending_2fa(request)
+                resp = web.json_response(
+                    {
+                        "ok": False,
+                        "requires_2fa": True,
+                        "message": "Enter 6-digit Google Authenticator code",
+                    }
+                )
+                self._set_pending_2fa_cookie(resp, pid, request)
+                return resp
+
+        self._clear_auth_failures(client_ip)
+        sid, ttl_sec = self._create_session(request)
         resp = web.json_response({"ok": True})
-        self._set_session_cookie(resp, request)
+        self._set_session_cookie(resp, sid, ttl_sec, request)
+        resp.del_cookie(COMPANION_PENDING_2FA_COOKIE, path="/")
         return resp
 
     async def _handle_snapshot(self, request: web.Request) -> web.Response:
         if not self._is_authenticated(request):
-            return web.json_response({"error": "Unauthorized"}, status=401)
+            with self._auth_lock:
+                totp_on = self._totp_enabled
+            pending_ok = bool(
+                totp_on
+                and self._is_valid_pending_2fa(request.cookies.get(COMPANION_PENDING_2FA_COOKIE))
+            )
+            return web.json_response(
+                {
+                    "error": "Unauthorized",
+                    "requires_2fa": pending_ok,
+                    "totp_enabled": totp_on,
+                },
+                status=401,
+            )
         try:
             snap = self._snapshot_provider()
         except Exception as exc:
@@ -612,6 +1246,134 @@ class CompanionServer:
             logger.warning(f"[COMPANION] Action '{action}' error: {exc}")
             return web.json_response({"ok": False, "error": str(exc)}, status=500)
         return web.json_response(result if isinstance(result, dict) else {"ok": True})
+
+    async def _handle_documents_list(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        handler = self._documents_list_handler
+        if not callable(handler):
+            return web.json_response({"success": True, "category": "dossiers", "documents": [], "total": 0})
+        category = str(request.query.get("category") or "dossiers").strip()
+        query = str(request.query.get("q") or "").strip()
+        try:
+            res = await asyncio.to_thread(handler, category, query)
+        except Exception as exc:
+            logger.warning(f"[COMPANION] Documents list error: {exc}")
+            return web.json_response({"success": False, "error": str(exc), "documents": []}, status=500)
+        return web.json_response(res if isinstance(res, dict) else {"success": True, "documents": []})
+
+    async def _handle_document_content(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        category = str(request.query.get("category") or "dossiers").strip()
+        filename = str(request.query.get("filename") or "").strip()
+        if not filename:
+            return web.json_response({"success": False, "error": "Missing filename"}, status=400)
+        handler = self._document_content_handler
+        if not callable(handler):
+            return web.json_response({"success": False, "error": "Document reader unavailable"}, status=500)
+        try:
+            res = await asyncio.to_thread(handler, category, filename)
+        except Exception as exc:
+            logger.warning(f"[COMPANION] Document content error: {exc}")
+            return web.json_response({"success": False, "error": str(exc)}, status=500)
+        if isinstance(res, dict) and not res.get("success"):
+            return web.json_response(res, status=404)
+        return web.json_response(res if isinstance(res, dict) else {"success": False, "error": "Not found"})
+
+    async def _dispatch_text_command(self, text: str) -> Dict[str, Any]:
+        handler = self._text_command_handler
+        if not callable(handler):
+            return {"success": False, "error": "Text command handler unavailable"}
+        res = await asyncio.to_thread(handler, text)
+        return res if isinstance(res, dict) else {"success": True}
+
+    async def _handle_text_command(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"success": False, "error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"success": False, "error": "Invalid payload"}, status=400)
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return web.json_response({"success": False, "error": "Text cannot be empty"}, status=400)
+        try:
+            res = await self._dispatch_text_command(text)
+            status_code = 200 if res.get("success", True) else 500
+            return web.json_response(res, status=status_code)
+        except Exception as exc:
+            logger.warning(f"[COMPANION] Text command error: {exc}")
+            return web.json_response({"success": False, "error": str(exc)}, status=500)
+
+    async def _handle_voice_command(self, request: web.Request) -> web.Response:
+        if not self._is_authenticated(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
+
+        raw_audio = b""
+        content_type = str(request.headers.get("Content-Type") or "").lower()
+        try:
+            if content_type.startswith("multipart/"):
+                reader = await request.multipart()
+                while True:
+                    part = await reader.next()
+                    if part is None:
+                        break
+                    if part.name in ("audio", "file", "voice") or not raw_audio:
+                        part_ct = str(part.headers.get("Content-Type") or "").lower()
+                        if part_ct:
+                            content_type = part_ct
+                        chunks = []
+                        total = 0
+                        while True:
+                            chunk = await part.read_chunk(65536)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if total > MAX_VOICE_BYTES:
+                                return web.json_response(
+                                    {"success": False, "error": "Audio exceeds 5 MB limit"},
+                                    status=413,
+                                )
+                            chunks.append(chunk)
+                        raw_audio = b"".join(chunks)
+                        if part.name in ("audio", "file", "voice"):
+                            break
+            else:
+                raw_audio = await request.read()
+        except web.HTTPRequestEntityTooLarge:
+            return web.json_response({"success": False, "error": "Audio exceeds 5 MB limit"}, status=413)
+        except Exception as exc:
+            return web.json_response({"success": False, "error": f"Failed reading audio: {exc}"}, status=400)
+
+        if not raw_audio:
+            return web.json_response({"success": False, "error": "Empty audio payload"}, status=400)
+        if len(raw_audio) > MAX_VOICE_BYTES:
+            return web.json_response({"success": False, "error": "Audio exceeds 5 MB limit"}, status=413)
+
+        try:
+            wav_bytes = await asyncio.to_thread(normalize_audio_to_16k_mono_wav, raw_audio, content_type)
+        except ValueError as exc:
+            return web.json_response({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            logger.warning(f"[COMPANION] Voice normalization failed: {exc}")
+            return web.json_response({"success": False, "error": "Could not decode audio"}, status=400)
+
+        handler = self._voice_command_handler
+        if not callable(handler):
+            return web.json_response({"success": False, "queued": False, "error": "Voice handler unavailable"}, status=500)
+
+        try:
+            res = await asyncio.to_thread(handler, wav_bytes)
+        except Exception as exc:
+            logger.warning(f"[COMPANION] Voice dispatch error: {exc}")
+            return web.json_response({"success": False, "queued": False, "error": str(exc)}, status=500)
+
+        if isinstance(res, dict) and not res.get("success", True):
+            return web.json_response(res, status=500)
+        return web.json_response({"success": True, "queued": True})
 
     async def _handle_ws(self, request: web.Request) -> web.StreamResponse:
         # Must reject BEFORE ws.prepare(request) so unauthenticated upgrade returns HTTP 401
@@ -645,9 +1407,38 @@ class CompanionServer:
                     elif mtype == "request_snapshot":
                         snap = self._snapshot_provider()
                         await ws.send_str(json.dumps({"type": "full_snapshot", "data": snap}, default=str))
+                    elif mtype == "text_command":
+                        text = str(parsed.get("text") or "").strip()
+                        if text:
+                            try:
+                                res = await self._dispatch_text_command(text)
+                                await ws.send_str(
+                                    json.dumps({"type": "command_ack", "ok": bool(res.get("success", True))})
+                                )
+                            except Exception as exc:
+                                await ws.send_str(
+                                    json.dumps({"type": "command_ack", "ok": False, "error": str(exc)})
+                                )
+                    elif mtype == "set_audio_route":
+                        phone_tts = bool(parsed.get("phone_tts", False))
+                        with self._tts_lock:
+                            if phone_tts:
+                                self._phone_tts_clients.add(ws)
+                            else:
+                                self._phone_tts_clients.discard(ws)
+                        await ws.send_str(json.dumps({"type": "audio_route_ack", "phone_tts": phone_tts}))
+                    elif mtype == "stop_playback":
+                        stop_fn = self._stop_playback_handler
+                        if callable(stop_fn):
+                            try:
+                                await asyncio.to_thread(stop_fn)
+                            except Exception as exc:
+                                logger.warning(f"[COMPANION] stop_playback error: {exc}")
+                        self.broadcast_tts_control("tts_flush", all_clients=True)
                 elif msg.type == WSMsgType.ERROR:
                     break
         finally:
+            self._clear_phone_tts_client(ws)
             self._clients.discard(ws)
             self._notify_client_count(len(self._clients))
 
@@ -1088,6 +1879,21 @@ def _extract_ttrpg_journal_source(gui_bridge: Any = None) -> Dict[str, Any]:
     }
 
 
+def _extract_documents_source(gui_bridge: Any = None) -> Dict[str, Any]:
+    """Returns initial Dossiers list for the Chat-mode Documents tab."""
+    if gui_bridge is not None and callable(getattr(gui_bridge, "get_documents", None)):
+        try:
+            res = gui_bridge.get_documents("dossiers")
+            if isinstance(res, dict) and res.get("success"):
+                return {
+                    "active_category": "dossiers",
+                    "documents": list(res.get("documents") or []),
+                }
+        except Exception as exc:
+            logger.debug(f"[COMPANION] documents source error: {exc}")
+    return {"active_category": "dossiers", "documents": []}
+
+
 def resolve_companion_tab_data(
     source: str,
     game_mgr: Any = None,
@@ -1102,6 +1908,8 @@ def resolve_companion_tab_data(
     src = str(source or "").strip().lower()
     if src in ("", "live_hud"):
         return {}
+    if src == "documents":
+        return _extract_documents_source(gui_bridge=gui_bridge)
     if src == "cargo":
         return _extract_cargo_source(
             game_mgr=game_mgr,
